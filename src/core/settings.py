@@ -90,7 +90,8 @@ class FilledRegion:
     """Closed 2D polygon with optional interior holes for hatching."""
 
     exterior: List[Point2D]
-    holes: List[List[Point2D]] = field(default_factory=list)
+    holes:    List[List[Point2D]] = field(default_factory=list)
+    z_index:  int                 = 0
 
 
 @dataclass
