@@ -7,7 +7,15 @@ from typing import List, Tuple
 from shapely.geometry import Polygon
 
 from src.core.optimizer import compute_bounds, optimize_polylines
-from src.core.settings import ColourLayer, PlotJob, PlotterSettings, Point2D, Polyline
+from src.core.settings import (
+    SHADING_CROSS,
+    SHADING_SERPENTINE,
+    ColourLayer,
+    PlotJob,
+    PlotterSettings,
+    Point2D,
+    Polyline,
+)
 from src.slicer.hatching import _hatch_polygon
 
 
@@ -179,29 +187,42 @@ def build_hatch_density_test(settings: PlotterSettings) -> PlotJob:
     row_top_y = cy + 6.0
     row_bot_y = cy - box_size - 10.0
 
+    top_mode = settings.shading_mode
+    bot_mode = SHADING_SERPENTINE if top_mode == SHADING_CROSS else SHADING_CROSS
+
     outlines: List[Polyline] = []
     hatches: List[Polyline] = []
     annotations: List[Tuple[float, float, str]] = [
-        (start_x, row_top_y + box_size + 5.0, "Single Hatch (45 deg)"),
-        (start_x, row_bot_y - 6.0, "Cross-Hatch (45 / -45 deg)"),
+        (start_x, row_top_y + box_size + 5.0, f"Mode: {top_mode} ({settings.hatch_angle_deg:.0f} deg)"),
+        (start_x, row_bot_y - 6.0, f"Comparison: {bot_mode}"),
     ]
 
     for idx, spacing in enumerate(spacings):
         x0 = start_x + idx * (box_size + gap)
 
-        # Top row: single hatch
+        # Top row: selected Shading Mode
         top_rect = _rect_poly(x0, row_top_y, box_size, box_size)
         outlines.append(top_rect)
         top_poly = Polygon(top_rect.points)
-        hatches.extend(_hatch_polygon(top_poly, spacing, 45.0))
+        hatches.extend(
+            _hatch_polygon(
+                top_poly,
+                spacing,
+                settings.hatch_angle_deg,
+                mode=top_mode,
+                amp_override=settings.squiggle_amp_mm,
+                freq_override=settings.squiggle_freq,
+            )
+        )
         annotations.append((x0 + 2.0, row_top_y - 4.0, f"{spacing:.1f}mm"))
 
-        # Bottom row: cross-hatch
+        # Bottom row: comparison mode
         bot_rect = _rect_poly(x0, row_bot_y, box_size, box_size)
         outlines.append(bot_rect)
         bot_poly = Polygon(bot_rect.points)
-        hatches.extend(_hatch_polygon(bot_poly, spacing, 45.0))
-        hatches.extend(_hatch_polygon(bot_poly, spacing, -45.0))
+        hatches.extend(
+            _hatch_polygon(bot_poly, spacing, settings.hatch_angle_deg, mode=bot_mode)
+        )
 
     layer = ColourLayer(
         name="Hatch Density Test",

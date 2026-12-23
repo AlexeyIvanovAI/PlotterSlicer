@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
@@ -19,7 +20,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.core.settings import ColourLayer, PlotterSettings
+from src.core.settings import (
+    SHADING_CROSS,
+    SHADING_SERPENTINE,
+    SHADING_SQUIGGLE,
+    SHADING_STANDARD,
+    ColourLayer,
+    PlotterSettings,
+)
 
 
 def _swatch_icon(hex_color: str) -> QIcon:
@@ -105,21 +113,28 @@ class SettingsPanel(QScrollArea):
         box = QGroupBox("Shading & Hatching")
         form = QFormLayout(box)
 
-        self.chk_hatch = QCheckBox("Enable polygon hatching")
+        self.chk_hatch = QCheckBox("Enable polygon shading")
         self.chk_hatch.setChecked(self._settings.hatch_enabled)
         self.chk_hatch.toggled.connect(self._on_changed)
+
+        self.shading_combo = QComboBox()
+        self.shading_combo.addItem("Continuous Squiggle (Default)", SHADING_SQUIGGLE)
+        self.shading_combo.addItem("Serpentine Hatch (Fast)", SHADING_SERPENTINE)
+        self.shading_combo.addItem("Standard Hatch", SHADING_STANDARD)
+        self.shading_combo.addItem("Cross-Hatch", SHADING_CROSS)
+        for i in range(self.shading_combo.count()):
+            if self.shading_combo.itemData(i) == self._settings.shading_mode:
+                self.shading_combo.setCurrentIndex(i)
+                break
+        self.shading_combo.currentIndexChanged.connect(self._on_changed)
 
         self.hatch_spacing = self._dspin(0.3, 15.0, 0.1, 2, self._settings.hatch_spacing_mm)
         self.hatch_angle = self._dspin(0.0, 180.0, 5.0, 1, self._settings.hatch_angle_deg)
 
-        self.chk_cross_hatch = QCheckBox("Cross-hatch darker regions")
-        self.chk_cross_hatch.setChecked(self._settings.cross_hatch)
-        self.chk_cross_hatch.toggled.connect(self._on_changed)
-
         form.addRow(self.chk_hatch)
+        form.addRow("Shading Mode:", self.shading_combo)
         form.addRow("Spacing (mm):", self.hatch_spacing)
         form.addRow("Angle (deg):", self.hatch_angle)
-        form.addRow(self.chk_cross_hatch)
         return box
 
     def _build_raster_group(self) -> QGroupBox:
@@ -200,9 +215,10 @@ class SettingsPanel(QScrollArea):
         s.feed_z = self.feed_z.value()
 
         s.hatch_enabled = self.chk_hatch.isChecked()
+        s.shading_mode = str(self.shading_combo.currentData())
         s.hatch_spacing_mm = self.hatch_spacing.value()
         s.hatch_angle_deg = self.hatch_angle.value()
-        s.cross_hatch = self.chk_cross_hatch.isChecked()
+        s.cross_hatch = s.shading_mode == SHADING_CROSS
 
         s.raster_max_colors = self.raster_colors.value()
         s.raster_simplify_eps = self.raster_eps.value()

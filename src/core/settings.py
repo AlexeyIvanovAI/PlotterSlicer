@@ -6,6 +6,12 @@ from typing import List, Optional, Tuple
 Point2D = Tuple[float, float]
 
 
+SHADING_SQUIGGLE = "continuous_squiggle"
+SHADING_SERPENTINE = "serpentine_hatch"
+SHADING_STANDARD = "standard_hatch"
+SHADING_CROSS = "cross_hatch"
+
+
 @dataclass
 class PlotterSettings:
     """Global machine, Z-height, speed, hatching, and raster settings."""
@@ -18,7 +24,7 @@ class PlotterSettings:
 
     # Pen Z heights and feedrates
     z_draw_mm: float = 1.4
-    z_travel_mm: float = 10.0
+    z_travel_mm: float = 4.0
     feed_draw: int = 2500
     feed_travel: int = 5000
     feed_z: int = 300
@@ -34,8 +40,11 @@ class PlotterSettings:
 
     # Shading and hatching
     hatch_enabled: bool = True
+    shading_mode: str = SHADING_SQUIGGLE
     hatch_spacing_mm: float = 1.5
     hatch_angle_deg: float = 45.0
+    squiggle_amp_mm: float = 0.0
+    squiggle_freq: float = 0.0
     cross_hatch: bool = False
     cross_hatch_dark_threshold: float = 0.45
 
