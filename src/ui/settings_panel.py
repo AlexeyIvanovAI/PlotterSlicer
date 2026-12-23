@@ -1,3 +1,4 @@
+# @author Alexey Ivanov
 """OrcaSlicer-style left settings sidebar for bed, Z/speeds, hatching, raster, and layers."""
 
 from typing import List

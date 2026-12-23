@@ -1,3 +1,4 @@
+# @author Alexey Ivanov
 """Calibration tab sidebar panel for selecting, previewing, and running tests."""
 
 from typing import Tuple

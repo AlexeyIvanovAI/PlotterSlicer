@@ -1,3 +1,4 @@
+# @author Alexey Ivanov
 """Threaded Marlin G-code streamer with ok-handshake, pause/resume, pen-swap, and E-stop."""
 
 import re
@@ -132,6 +133,56 @@ class GCodeStreamer(QThread):
             return f"{match.group(1)}{self.current_z_draw:.2f}{match.group(3)}"
         return line
 
+    def _wait_event(self, ev: threading.Event) -> None:
+        while not ev.is_set() and not self._cancel_requested:
+            time.sleep(0.05)
+
+    def _handle_marker(self, stripped: str) -> bool:
+        if stripped == MARKER_INITIAL_Z:
+            self._modal_event.clear()
+            self.state_changed.emit("paused")
+            self.log_message.emit("Waiting for initial pen height adjustment...")
+            self.initial_z_pause.emit(self.current_z_draw)
+            self._wait_event(self._modal_event)
+            return True
+
+        if stripped.startswith(MARKER_PEN_SWAP):
+            parts      = stripped.split("|")
+            hex_color  = parts[1] if len(parts) > 1 else "#000000"
+            layer_name = parts[2] if len(parts) > 2 else "Next Pen"
+            self._modal_event.clear()
+            self.state_changed.emit("paused")
+            self.log_message.emit(f"Pen swap pause: load {layer_name} ({hex_color})")
+            self.pen_swap_pause.emit(hex_color, layer_name, self.current_z_draw)
+            self._wait_event(self._modal_event)
+            return True
+
+        return False
+
+    def _process_line(self, raw_line: str) -> bool:
+        self._wait_event(self._pause_event)
+        if self._cancel_requested: return False
+
+        stripped = raw_line.strip()
+        if not stripped: return True
+        if self._handle_marker(stripped): return not self._cancel_requested
+
+        cmd = stripped.split(";", 1)[0].strip()
+        if not cmd: return True
+
+        cmd = self._rewrite_z_draw_if_adjusted(cmd)
+        return self._send_and_wait_ok(cmd)
+
+    def _close_serial(self) -> None:
+        with self._lock:
+            if not self._ser: return
+            if self._ser.is_open:
+                try:
+                    self._ser.close()
+                except Exception:
+                    pass
+            self._ser = None
+
     def run(self) -> None:
         total = len(self.gcode_lines)
         self.state_changed.emit("running")
@@ -139,63 +190,17 @@ class GCodeStreamer(QThread):
 
         try:
             self._ser = serial.Serial(self.port, self.baud_rate, timeout=1.0)
-            # Wait for ATmega2560 / Marlin reset on serial open.
-            time.sleep(2.0)
+            time.sleep(2.0)  # wait for ATmega2560 reset on serial open
             self._ser.reset_input_buffer()
             self.log_message.emit("Connected. Starting plot...")
 
             for idx, raw_line in enumerate(self.gcode_lines, start=1):
-                if self._cancel_requested:
-                    break
-
-                # Wait while user-paused
-                while not self._pause_event.is_set() and not self._cancel_requested:
-                    time.sleep(0.05)
-                if self._cancel_requested:
-                    break
-
-                stripped = raw_line.strip()
-                if not stripped:
-                    self.progress_changed.emit(idx, total)
-                    continue
-
-                if stripped == MARKER_INITIAL_Z:
-                    self._modal_event.clear()
-                    self.state_changed.emit("paused")
-                    self.log_message.emit("Waiting for initial pen height adjustment...")
-                    self.initial_z_pause.emit(self.current_z_draw)
-                    while not self._modal_event.is_set() and not self._cancel_requested:
-                        time.sleep(0.05)
-                    self.progress_changed.emit(idx, total)
-                    continue
-
-                if stripped.startswith(MARKER_PEN_SWAP):
-                    parts = stripped.split("|")
-                    hex_color = parts[1] if len(parts) > 1 else "#000000"
-                    layer_name = parts[2] if len(parts) > 2 else "Next Pen"
-                    self._modal_event.clear()
-                    self.state_changed.emit("paused")
-                    self.log_message.emit(f"Pen swap pause: load {layer_name} ({hex_color})")
-                    self.pen_swap_pause.emit(hex_color, layer_name, self.current_z_draw)
-                    while not self._modal_event.is_set() and not self._cancel_requested:
-                        time.sleep(0.05)
-                    self.progress_changed.emit(idx, total)
-                    continue
-
-                # Strip inline comments before sending to Marlin.
-                cmd = stripped.split(";", 1)[0].strip()
-                if not cmd:
-                    self.progress_changed.emit(idx, total)
-                    continue
-
-                cmd = self._rewrite_z_draw_if_adjusted(cmd)
-                if not self._send_and_wait_ok(cmd):
-                    break
+                if self._cancel_requested: break
+                if not self._process_line(raw_line): break
                 self.progress_changed.emit(idx, total)
 
             if self._cancel_requested and not self._estop_requested:
-                # Safe retract on normal cancel.
-                self._send_and_wait_ok(f"G0 Z{self.z_travel_mm:.2f} F{self.feed_z}")
+                self._send_and_wait_ok(f"G1 Z{self.z_travel_mm:.2f} F{self.feed_z}")
                 self.log_message.emit("Plot cancelled and pen lifted.")
                 self.state_changed.emit("idle")
             elif self._estop_requested:
@@ -210,10 +215,4 @@ class GCodeStreamer(QThread):
             self.state_changed.emit("error")
             self.failed.emit(str(exc))
         finally:
-            with self._lock:
-                if self._ser and self._ser.is_open:
-                    try:
-                        self._ser.close()
-                    except Exception:
-                        pass
-                self._ser = None
+            self._close_serial()

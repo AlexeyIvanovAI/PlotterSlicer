@@ -1,3 +1,4 @@
+# @author Alexey Ivanov
 """Data models and default configuration for PlotterSlicer."""
 
 from dataclasses import dataclass, field

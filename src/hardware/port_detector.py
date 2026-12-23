@@ -1,3 +1,4 @@
+# @author Alexey Ivanov
 """Auto-detect connected USB-serial 3D printers and plotters."""
 
 from dataclasses import dataclass

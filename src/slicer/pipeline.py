@@ -1,3 +1,4 @@
+# @author Alexey Ivanov
 """Unified load, transform, hatch, and optimize pipeline for SVG and raster inputs."""
 
 from pathlib import Path

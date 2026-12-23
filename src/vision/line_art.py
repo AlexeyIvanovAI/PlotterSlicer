@@ -1,3 +1,4 @@
+# @author Alexey Ivanov
 """Pass 1: Dedicated line-art extraction with bilateral denoising, thinning, and centerline tracing."""
 
 import math

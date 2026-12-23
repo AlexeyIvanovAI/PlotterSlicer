@@ -1,3 +1,4 @@
+# @author Alexey Ivanov
 """Marlin G-code generator for 2D pen plotters (aligned with GodTierDrawing baseline)."""
 
 from typing import List, Tuple

@@ -1,3 +1,4 @@
+# @author Alexey Ivanov
 """Modal dialog for initial Z_DRAW calibration and multi-colour pen swaps."""
 
 from typing import Callable, Optional

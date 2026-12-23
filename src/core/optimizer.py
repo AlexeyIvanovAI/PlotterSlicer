@@ -1,3 +1,4 @@
+# @author Alexey Ivanov
 """Coordinate scaling, Y-axis inversion, and nearest-neighbor path optimization."""
 
 import math
@@ -6,17 +7,18 @@ from typing import List, Optional, Tuple
 from .settings import ColourLayer, FilledRegion, PlotterSettings, Point2D, Polyline
 
 
+def _iter_region_points(reg: FilledRegion):
+    yield from reg.exterior
+    for hole in reg.holes:
+        yield from hole
+
+
 def _iter_layer_points(layers: List[ColourLayer]):
     for layer in layers:
         for poly in layer.outlines:
-            for pt in poly.points:
-                yield pt
+            yield from poly.points
         for reg in layer.regions:
-            for pt in reg.exterior:
-                yield pt
-            for hole in reg.holes:
-                for pt in hole:
-                    yield pt
+            yield from _iter_region_points(reg)
 
 
 def compute_bounds(layers: List[ColourLayer]) -> Optional[Tuple[float, float, float, float]]:

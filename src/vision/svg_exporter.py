@@ -1,3 +1,4 @@
+# @author Alexey Ivanov
 """Export sliced ColourLayers to a standalone SVG file."""
 
 from xml.etree import ElementTree as ET

@@ -1,3 +1,4 @@
+# @author Alexey Ivanov
 """Printer connection and live G-code streaming control panel."""
 
 from PySide6.QtCore import Signal

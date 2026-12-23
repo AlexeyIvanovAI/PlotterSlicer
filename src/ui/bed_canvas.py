@@ -1,3 +1,4 @@
+# @author Alexey Ivanov
 """Interactive 2D bed preview canvas with grid, colour layers, hatches, travel moves, zoom/pan."""
 
 from typing import Optional

@@ -1,3 +1,4 @@
+# @author Alexey Ivanov
 """Two-pass PNG/JPEG raster-to-vector tracer (Dedicated Line Art + Cel-Shaded Colour)."""
 
 from typing import List
