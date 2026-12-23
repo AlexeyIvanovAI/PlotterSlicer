@@ -133,13 +133,19 @@ class SettingsPanel(QScrollArea):
                 break
         self.shading_combo.currentIndexChanged.connect(self._on_changed)
 
-        self.hatch_spacing = self._dspin(0.3, 15.0, 0.1, 2, self._settings.hatch_spacing_mm)
-        self.hatch_angle = self._dspin(0.0, 180.0, 5.0, 1, self._settings.hatch_angle_deg)
+        self.hatch_spacing  = self._dspin(0.3, 15.0, 0.1, 2, self._settings.hatch_spacing_mm)
+        self.hatch_angle    = self._dspin(0.0, 180.0, 5.0, 1, self._settings.hatch_angle_deg)
+        self.shading_inset  = self._dspin(0.0, 3.0, 0.1, 2, self._settings.shading_inset_mm)
+        self.chk_vary_angle = QCheckBox("Vary angle by region")
+        self.chk_vary_angle.setChecked(self._settings.vary_angle_by_region)
+        self.chk_vary_angle.toggled.connect(self._on_changed)
 
         form.addRow(self.chk_hatch)
         form.addRow("Shading Mode:", self.shading_combo)
         form.addRow("Spacing (mm):", self.hatch_spacing)
         form.addRow("Angle (deg):", self.hatch_angle)
+        form.addRow("Shading Inset (mm):", self.shading_inset)
+        form.addRow(self.chk_vary_angle)
         return box
 
     def _build_raster_group(self) -> QGroupBox:
@@ -248,11 +254,13 @@ class SettingsPanel(QScrollArea):
         s.feed_travel = self.feed_travel.value()
         s.feed_z = self.feed_z.value()
 
-        s.hatch_enabled = self.chk_hatch.isChecked()
-        s.shading_mode = str(self.shading_combo.currentData())
-        s.hatch_spacing_mm = self.hatch_spacing.value()
-        s.hatch_angle_deg = self.hatch_angle.value()
-        s.cross_hatch = s.shading_mode == SHADING_CROSS
+        s.hatch_enabled        = self.chk_hatch.isChecked()
+        s.shading_mode         = str(self.shading_combo.currentData())
+        s.hatch_spacing_mm     = self.hatch_spacing.value()
+        s.hatch_angle_deg      = self.hatch_angle.value()
+        s.shading_inset_mm     = self.shading_inset.value()
+        s.vary_angle_by_region = self.chk_vary_angle.isChecked()
+        s.cross_hatch          = s.shading_mode == SHADING_CROSS
 
         s.vectorize_mode = str(self.vec_mode_combo.currentData())
         s.line_art_sensitivity = self.line_sens.value()

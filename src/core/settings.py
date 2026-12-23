@@ -44,13 +44,15 @@ class PlotterSettings:
     swap_park_y: float = 100.0
 
     # Shading and hatching
-    hatch_enabled: bool = True
-    shading_mode: str = SHADING_SQUIGGLE
-    hatch_spacing_mm: float = 1.5
-    hatch_angle_deg: float = 45.0
-    squiggle_amp_mm: float = 0.0
-    squiggle_freq: float = 0.0
-    cross_hatch: bool = False
+    hatch_enabled:              bool  = True
+    shading_mode:               str   = SHADING_SQUIGGLE
+    hatch_spacing_mm:           float = 1.5
+    hatch_angle_deg:            float = 45.0
+    shading_inset_mm:           float = 0.6
+    vary_angle_by_region:       bool  = False
+    squiggle_amp_mm:            float = 0.0
+    squiggle_freq:              float = 0.0
+    cross_hatch:                bool  = False
     cross_hatch_dark_threshold: float = 0.45
 
     # Two-pass raster-to-vector tracing (PNG / JPEG)

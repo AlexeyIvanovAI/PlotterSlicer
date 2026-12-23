@@ -141,6 +141,17 @@ class StandardHatchStrategy(ShadingStrategy):
         return out
 
 
+def _clip_chain_to_poly(chain: List[Point2D], rotated_poly: Polygon, angle_deg: float) -> List[Polyline]:
+    if len(chain) < 2: return []
+    clipped = rotated_poly.intersection(LineString(chain))
+    segs    = _extract_linestrings(clipped)
+    return [
+        Polyline(points=_rotate_points([(float(x), float(y)) for x, y in s.coords], angle_deg), is_hatch=True)
+        for s in segs
+        if len(s.coords) >= 2
+    ]
+
+
 class SerpentineHatchStrategy(ShadingStrategy):
     def __init__(self, squiggle: bool = False):
         self._squiggle = squiggle
@@ -168,11 +179,11 @@ class SerpentineHatchStrategy(ShadingStrategy):
                 else:
                     chains.append(list(seg_pts))
 
-        return [
-            Polyline(points=_rotate_points(ch, angle_deg), is_hatch=True)
-            for ch in chains
-            if len(ch) >= 2
-        ]
+        out: List[Polyline] = []
+        clip_poly = rotated.buffer(0.01)
+        for ch in chains:
+            out.extend(_clip_chain_to_poly(ch, clip_poly, angle_deg))
+        return out
 
 
 class ContinuousSquiggleStrategy(SerpentineHatchStrategy):
@@ -212,12 +223,21 @@ def _hatch_polygon(
     return strategy.shade(poly, spacing, angle_deg, amp_override, freq_override)
 
 
-def _region_to_polygon(region: FilledRegion) -> Polygon:
+def _iter_polygons(geom) -> List[Polygon]:
+    if geom.is_empty: return []
+    if isinstance(geom, Polygon): return [geom]
+    return [g for g in getattr(geom, "geoms", []) if isinstance(g, Polygon)]
+
+
+def _region_to_inset_polygons(region: FilledRegion, inset_mm: float) -> List[Polygon]:
+    if len(region.exterior) < 3: return []
     holes = [h for h in region.holes if len(h) >= 3]
     poly  = Polygon(region.exterior, holes)
     if not poly.is_valid:
         poly = poly.buffer(0)
-    return poly
+    if inset_mm > 0.0:
+        poly = poly.buffer(-inset_mm)
+    return _iter_polygons(poly)
 
 
 def generate_layer_hatches(
@@ -230,19 +250,20 @@ def generate_layer_hatches(
     if settings.cross_hatch and mode == SHADING_STANDARD:
         mode = SHADING_CROSS
 
+    inset_mm      = max(0.0, float(settings.shading_inset_mm))
+    angle_offsets = (0.0, 35.0, -35.0, 70.0)
     hatches: List[Polyline] = []
-    for reg in layer.regions:
-        if len(reg.exterior) < 3: continue
-        geom  = _region_to_polygon(reg)
-        polys = [geom] if isinstance(geom, Polygon) else [
-            g for g in getattr(geom, "geoms", []) if isinstance(g, Polygon)
-        ]
-        for poly in polys:
+
+    for reg_idx, reg in enumerate(layer.regions):
+        angle = settings.hatch_angle_deg
+        if settings.vary_angle_by_region:
+            angle = (angle + angle_offsets[reg_idx % len(angle_offsets)]) % 180.0
+        for poly in _region_to_inset_polygons(reg, inset_mm):
             hatches.extend(
                 _hatch_polygon(
                     poly,
                     settings.hatch_spacing_mm,
-                    settings.hatch_angle_deg,
+                    angle,
                     mode=mode,
                     amp_override=settings.squiggle_amp_mm,
                     freq_override=settings.squiggle_freq,
