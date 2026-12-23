@@ -154,5 +154,16 @@ class BedCanvas(QGraphicsView):
                 last_x, last_y = poly.points[-1]
                 prev_pt = self._to_scene(last_x, last_y, bh)
 
+        # Optional canvas text annotations (e.g. Z-step labels, hatch spacing labels)
+        if job.annotations:
+            font = self.font()
+            font.setPointSizeF(3.5)
+            font.setBold(True)
+            for ax, ay, text in job.annotations:
+                item = self._scene.addSimpleText(text, font)
+                item.setBrush(QBrush(QColor("#1F2937")))
+                pt = self._to_scene(ax, ay, bh)
+                item.setPos(pt.x(), pt.y() - 3.5)
+
         if fit:
             self.fit_bed(settings)

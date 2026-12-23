@@ -60,6 +60,8 @@ class Polyline:
     points: List[Point2D]
     is_hatch: bool = False
     is_closed: bool = False
+    z_override: Optional[float] = None
+    feed_override: Optional[int] = None
 
 
 @dataclass
@@ -102,3 +104,4 @@ class PlotJob:
     source_path: str
     layers: List[ColourLayer] = field(default_factory=list)
     bed_bounds: Optional[Tuple[float, float, float, float]] = None
+    annotations: List[Tuple[float, float, str]] = field(default_factory=list)

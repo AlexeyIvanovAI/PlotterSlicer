@@ -89,17 +89,13 @@ class GCodeStreamer(QThread):
         self.log_message.emit("EMERGENCY STOP (M112) sent.")
 
     def send_test_z(self, target_z: float) -> None:
-        """Send a live Z move while paused in a modal dialog to test pen pressure."""
-        with self._lock:
-            if not self._ser or not self._ser.is_open:
-                return
-            cmd = f"G1 Z{target_z:.2f} F{self.feed_z}\n"
-            try:
-                self._ser.write(cmd.encode("ascii"))
-                self._ser.flush()
-                self.log_message.emit(f"Test Z move: G1 Z{target_z:.2f} F{self.feed_z}")
-            except Exception as exc:
-                self.log_message.emit(f"Test Z failed: {exc}")
+        """Send a live Z move while paused in a modal dialog and wait for ok."""
+        cmd = f"G1 Z{target_z:.2f} F{self.feed_z}"
+        self.log_message.emit(f"Test Z move: {cmd}")
+        if not self._send_and_wait_ok(cmd):
+            self.log_message.emit("Test Z move failed or interrupted.")
+            return
+        self._send_and_wait_ok("M400")
 
     def _send_and_wait_ok(self, cmd: str) -> bool:
         with self._lock:

@@ -1,4 +1,4 @@
-"""Marlin G-code generator for 2D pen plotters."""
+"""Marlin G-code generator for 2D pen plotters (aligned with GodTierDrawing baseline)."""
 
 from typing import List, Tuple
 
@@ -14,25 +14,28 @@ def _emit_polyline(
 ) -> None:
     if len(poly.points) < 2:
         return
+    z_draw = poly.z_override if poly.z_override is not None else settings.z_draw_mm
+    feed_draw = poly.feed_override if poly.feed_override is not None else settings.feed_draw
     x0, y0 = poly.points[0]
-    lines.append(f"G0 Z{settings.z_travel_mm:.2f} F{settings.feed_z}")
-    lines.append(f"G0 X{x0:.3f} Y{y0:.3f} F{settings.feed_travel}")
-    lines.append(f"G1 Z{settings.z_draw_mm:.2f} F{settings.feed_z}")
+    lines.append(f"G1 Z{settings.z_travel_mm:.2f} F{settings.feed_z}")
+    lines.append(f"G1 X{x0:.3f} Y{y0:.3f} F{settings.feed_travel}")
+    lines.append(f"G1 Z{z_draw:.2f} F{settings.feed_z}")
     for x, y in poly.points[1:]:
-        lines.append(f"G1 X{x:.3f} Y{y:.3f} F{settings.feed_draw}")
+        lines.append(f"G1 X{x:.3f} Y{y:.3f} F{feed_draw}")
 
 
 def _emit_skirt(
     lines: List[str],
-    bounds: Tuple[float, float, float, float],
     settings: PlotterSettings,
 ) -> None:
-    min_x, min_y, max_x, max_y = bounds
-    m = settings.skirt_margin_mm
-    x0 = max(0.0, min_x - m)
-    y0 = max(0.0, min_y - m)
-    x1 = min(settings.bed_width_mm, max_x + m)
-    y1 = min(settings.bed_height_mm, max_y + m)
+    # Draw skirt at the configured centered printable area (default 25..175 mm).
+    cx, cy = settings.bed_center
+    half_w = settings.print_width_mm / 2.0
+    half_h = settings.print_height_mm / 2.0
+    x0 = max(0.0, cx - half_w)
+    y0 = max(0.0, cy - half_h)
+    x1 = min(settings.bed_width_mm, cx + half_w)
+    y1 = min(settings.bed_height_mm, cy + half_h)
 
     skirt_poly = Polyline(
         points=[(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)],
@@ -40,10 +43,12 @@ def _emit_skirt(
     )
     lines.append("; --- Skirt boundary ---")
     _emit_polyline(lines, skirt_poly, settings)
-    lines.append(f"G0 Z{settings.z_travel_mm:.2f} F{settings.feed_z}")
+    lines.append(f"G1 Z{settings.z_travel_mm:.2f} F{settings.feed_z}")
 
 
-def generate_gcode(job: PlotJob, settings: PlotterSettings) -> List[str]:
+def generate_gcode(
+    job: PlotJob, settings: PlotterSettings, include_skirt: bool = True
+) -> List[str]:
     """Compile a PlotJob into a list of Marlin G-code lines."""
     enabled_layers: List[ColourLayer] = [
         layer for layer in job.layers if layer.enabled and layer.all_polylines()
@@ -57,38 +62,41 @@ def generate_gcode(job: PlotJob, settings: PlotterSettings) -> List[str]:
         f"; Z_DRAW={settings.z_draw_mm:.2f} Z_TRAVEL={settings.z_travel_mm:.2f}",
         "G28 ; Home all axes",
         "G90 ; Absolute positioning",
-        f"G0 Z{settings.z_travel_mm:.2f} F{settings.feed_z}",
-        f"G0 X{cx:.3f} Y{cy:.3f} F{settings.feed_travel}",
+        f"G1 Z{settings.z_travel_mm:.2f} F{settings.feed_z}",
+        f"G1 X{cx:.3f} Y{cy:.3f} F{settings.feed_travel}",
         f"G1 Z{settings.z_draw_mm:.2f} F{settings.feed_z}",
+        "M400 ; Wait for head to reach Z_DRAW before pausing",
         MARKER_INITIAL_Z,
-        f"G0 Z{settings.z_travel_mm:.2f} F{settings.feed_z}",
+        f"G1 Z{settings.z_travel_mm:.2f} F{settings.feed_z}",
     ]
 
     if not enabled_layers:
         lines.append("; No enabled paths to plot")
         return lines
 
-    if settings.enable_skirt and job.bed_bounds is not None:
-        _emit_skirt(lines, job.bed_bounds, settings)
+    if include_skirt and settings.enable_skirt:
+        _emit_skirt(lines, settings)
 
     for idx, layer in enumerate(enabled_layers):
         if idx > 0:
-            lines.append(f"G0 Z{settings.z_travel_mm:.2f} F{settings.feed_z}")
+            lines.append(f"G1 Z{settings.z_travel_mm:.2f} F{settings.feed_z}")
             lines.append(
-                f"G0 X{settings.swap_park_x:.3f} Y{settings.swap_park_y:.3f} F{settings.feed_travel}"
+                f"G1 X{settings.swap_park_x:.3f} Y{settings.swap_park_y:.3f} F{settings.feed_travel}"
             )
+            lines.append("M400 ; Wait for head to park before pen swap")
             lines.append(f"{MARKER_PEN_SWAP}|{layer.hex_color}|{layer.name}")
 
         lines.append(f"; --- Layer {idx + 1}: {layer.name} ({layer.hex_color}) ---")
         for poly in layer.all_polylines():
             _emit_polyline(lines, poly, settings)
 
+    # Keep steppers energized on finish (no M84) to prevent dual-Z gantry sag between plots.
     lines.extend(
         [
             "; --- Finish ---",
-            f"G0 Z{settings.z_travel_mm:.2f} F{settings.feed_z}",
-            f"G0 X{settings.swap_park_x:.3f} Y{settings.bed_height_mm:.3f} F{settings.feed_travel}",
-            "M84 ; Disable steppers",
+            f"G1 Z{settings.z_travel_mm:.2f} F{settings.feed_z}",
+            f"G1 X{cx:.3f} Y{cy:.3f} F{settings.feed_travel}",
+            "M400",
         ]
     )
     return lines
