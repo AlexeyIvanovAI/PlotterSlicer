@@ -13,8 +13,11 @@ SHADING_STANDARD = "standard_hatch"
 SHADING_CROSS = "cross_hatch"
 
 VECTORIZE_LINE_AND_COLOR = "line_and_color"
-VECTORIZE_LINE_ONLY = "line_only"
-VECTORIZE_COLOR_ONLY = "color_only"
+VECTORIZE_LINE_ONLY      = "line_only"
+VECTORIZE_COLOR_ONLY     = "color_only"
+
+PREPROCESS_INK        = "ink_extraction"
+PREPROCESS_BRIGHTNESS = "brightness_cutoff"
 
 
 @dataclass
@@ -22,21 +25,21 @@ class PlotterSettings:
     """Global machine, Z-height, speed, hatching, and raster settings."""
 
     # Bed and scaling (defaults match Monoprice Maker Select Plus)
-    bed_width_mm: float = 200.0
-    bed_height_mm: float = 200.0
-    print_width_mm: float = 150.0
+    bed_width_mm:    float = 200.0
+    bed_height_mm:   float = 200.0
+    print_width_mm:  float = 150.0
     print_height_mm: float = 150.0
 
     # Pen Z heights and feedrates
-    z_draw_mm: float = 1.4
+    z_draw_mm:   float = 1.4
     z_travel_mm: float = 4.0
-    feed_draw: int = 2500
-    feed_travel: int = 5000
-    feed_z: int = 300
+    feed_draw:   int   = 2500
+    feed_travel: int   = 5000
+    feed_z:      int   = 300
 
     # Curve flattening and skirt
-    curve_steps: int = 6
-    enable_skirt: bool = True
+    curve_steps:     int   = 6
+    enable_skirt:    bool  = True
     skirt_margin_mm: float = 5.0
 
     # Pen swap park position
@@ -57,6 +60,10 @@ class PlotterSettings:
 
     # Two-pass raster-to-vector tracing (PNG / JPEG)
     vectorize_mode:           str   = VECTORIZE_LINE_AND_COLOR
+    potrace_preprocess:       str   = PREPROCESS_INK
+    potrace_turdsize:         int   = 20
+    potrace_alphamax:         float = 1.0
+    potrace_opttolerance:     float = 0.2
     line_art_sensitivity:     int   = 7
     line_art_texture_cleanup: int   = 4
     line_art_min_length_px:   float = 6.0

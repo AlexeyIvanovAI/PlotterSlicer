@@ -181,6 +181,13 @@ class MainWindow(QMainWindow):
     def load_file(self, path: str) -> None:
         self.settings_panel.sync_to_settings()
         try:
+            ext = Path(path).suffix.lower()
+            if ext != ".svg":
+                from src.vision.potrace_vectorizer import is_potrace_available
+                if not is_potrace_available():
+                    self.printer_panel.append_log(
+                        "Warning: 'potrace' not installed (using fallback tracer). Install with: sudo apt install -y potrace"
+                    )
             self.raw_layers = load_raw_layers(path, self.settings)
             self.source_path = path
             self.slicer_job = process_layers(path, self.raw_layers, self.settings)

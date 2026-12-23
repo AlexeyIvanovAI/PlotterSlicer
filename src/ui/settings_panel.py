@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.settings import (
+    PREPROCESS_BRIGHTNESS,
+    PREPROCESS_INK,
     SHADING_CROSS,
     SHADING_SERPENTINE,
     SHADING_SQUIGGLE,
@@ -161,14 +163,23 @@ class SettingsPanel(QScrollArea):
                 self.vec_mode_combo.setCurrentIndex(i)
                 break
 
+        self.prep_mode_combo = QComboBox()
+        self.prep_mode_combo.addItem("Ink Extraction (Anime/Art)", PREPROCESS_INK)
+        self.prep_mode_combo.addItem("Brightness Cutoff (Classic)", PREPROCESS_BRIGHTNESS)
+        for i in range(self.prep_mode_combo.count()):
+            if self.prep_mode_combo.itemData(i) == self._settings.potrace_preprocess:
+                self.prep_mode_combo.setCurrentIndex(i)
+                break
+
         self.line_sens      = self._slider(1, 15, self._settings.line_art_sensitivity)
         self.line_tex_clean = self._slider(0, 10, self._settings.line_art_texture_cleanup)
-        self.line_min_len   = self._dspin(2.0, 100.0, 2.0, 1, self._settings.line_art_min_length_px, emit=False)
+        self.potrace_turd   = self._ispin(0, 200, self._settings.potrace_turdsize, step=5, emit=False)
+        self.potrace_alpha  = self._dspin(0.0, 1.34, 0.1, 2, self._settings.potrace_alphamax, emit=False)
 
-        self.raster_colors = self._slider(1, 12, self._settings.raster_max_colors)
-        self.raster_smooth = self._slider(1, 10, self._settings.raster_smoothing)
+        self.raster_colors   = self._slider(1, 12, self._settings.raster_max_colors)
+        self.raster_smooth   = self._slider(1, 10, self._settings.raster_smoothing)
         self.raster_min_area = self._dspin(10.0, 1000.0, 10.0, 0, self._settings.raster_min_area_px, emit=False)
-        self.raster_eps = self._dspin(0.3, 10.0, 0.2, 2, self._settings.raster_simplify_eps, emit=False)
+        self.raster_eps      = self._dspin(0.3, 10.0, 0.2, 2, self._settings.raster_simplify_eps, emit=False)
 
         self.chk_ignore_white = QCheckBox("Skip White / Highlights")
         self.chk_ignore_white.setChecked(self._settings.raster_ignore_white)
@@ -177,9 +188,11 @@ class SettingsPanel(QScrollArea):
         btn_retrace.clicked.connect(self._on_retrace)
 
         form.addRow("Vectorize Mode:", self.vec_mode_combo)
-        form.addRow("Line Sensitivity:", self.line_sens)
+        form.addRow("Pre-process Mode:", self.prep_mode_combo)
+        form.addRow("Threshold / Sens:", self.line_sens)
         form.addRow("Texture Cleanup:", self.line_tex_clean)
-        form.addRow("Min Line Len (px):", self.line_min_len)
+        form.addRow("Speckle (turdsize):", self.potrace_turd)
+        form.addRow("Smooth (alphamax):", self.potrace_alpha)
         form.addRow("Max Colours:", self.raster_colors)
         form.addRow("Smoothing:", self.raster_smooth)
         form.addRow("Min Area (px):", self.raster_min_area)
@@ -265,14 +278,16 @@ class SettingsPanel(QScrollArea):
         s.cross_hatch          = s.shading_mode == SHADING_CROSS
 
         s.vectorize_mode           = str(self.vec_mode_combo.currentData())
+        s.potrace_preprocess       = str(self.prep_mode_combo.currentData())
+        s.potrace_turdsize         = self.potrace_turd.value()
+        s.potrace_alphamax         = self.potrace_alpha.value()
         s.line_art_sensitivity     = self.line_sens.value()
         s.line_art_texture_cleanup = self.line_tex_clean.value()
-        s.line_art_min_length_px   = self.line_min_len.value()
-        s.raster_max_colors = self.raster_colors.value()
-        s.raster_smoothing = self.raster_smooth.value()
-        s.raster_min_area_px = self.raster_min_area.value()
-        s.raster_simplify_eps = self.raster_eps.value()
-        s.raster_ignore_white = self.chk_ignore_white.isChecked()
+        s.raster_max_colors        = self.raster_colors.value()
+        s.raster_smoothing         = self.raster_smooth.value()
+        s.raster_min_area_px       = self.raster_min_area.value()
+        s.raster_simplify_eps      = self.raster_eps.value()
+        s.raster_ignore_white      = self.chk_ignore_white.isChecked()
         return s
 
     def set_z_draw(self, z_val: float) -> None:

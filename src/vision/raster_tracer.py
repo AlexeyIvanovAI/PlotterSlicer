@@ -15,6 +15,7 @@ from src.core.settings import (
 )
 from src.vision.cel_color import extract_cel_color_layers
 from src.vision.line_art import extract_line_art
+from src.vision.potrace_vectorizer import extract_potrace_line_art, is_potrace_available
 
 MAX_TRACE_DIM = 900
 
@@ -49,7 +50,10 @@ def trace_raster_image(image_path: str, settings: PlotterSettings) -> List[Colou
 
     # Line Art is appended LAST so crisp black outlines draw on top of colour fills.
     if mode in (VECTORIZE_LINE_AND_COLOR, VECTORIZE_LINE_ONLY):
-        line_layer = extract_line_art(rgb, settings)
+        if is_potrace_available():
+            line_layer = extract_potrace_line_art(rgb, settings)
+        else:
+            line_layer = extract_line_art(rgb, settings)
         if line_layer.outlines:
             layers.append(line_layer)
 
