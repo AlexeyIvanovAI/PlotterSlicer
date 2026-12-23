@@ -1,0 +1,104 @@
+"""Data models and default configuration for PlotterSlicer."""
+
+from dataclasses import dataclass, field
+from typing import List, Optional, Tuple
+
+Point2D = Tuple[float, float]
+
+
+@dataclass
+class PlotterSettings:
+    """Global machine, Z-height, speed, hatching, and raster settings."""
+
+    # Bed and scaling (defaults match Monoprice Maker Select Plus)
+    bed_width_mm: float = 200.0
+    bed_height_mm: float = 200.0
+    print_width_mm: float = 150.0
+    print_height_mm: float = 150.0
+
+    # Pen Z heights and feedrates
+    z_draw_mm: float = 1.4
+    z_travel_mm: float = 10.0
+    feed_draw: int = 2500
+    feed_travel: int = 5000
+    feed_z: int = 300
+
+    # Curve flattening and skirt
+    curve_steps: int = 6
+    enable_skirt: bool = True
+    skirt_margin_mm: float = 5.0
+
+    # Pen swap park position
+    swap_park_x: float = 100.0
+    swap_park_y: float = 100.0
+
+    # Shading and hatching
+    hatch_enabled: bool = True
+    hatch_spacing_mm: float = 1.5
+    hatch_angle_deg: float = 45.0
+    cross_hatch: bool = False
+    cross_hatch_dark_threshold: float = 0.45
+
+    # Raster-to-vector tracing (PNG / JPEG)
+    raster_max_colors: int = 4
+    raster_simplify_eps: float = 1.5
+    raster_min_area_px: float = 40.0
+    raster_ignore_white: bool = True
+
+    # Path optimization
+    optimize_paths: bool = True
+
+    @property
+    def bed_center(self) -> Point2D:
+        return (self.bed_width_mm / 2.0, self.bed_height_mm / 2.0)
+
+
+@dataclass
+class Polyline:
+    """Ordered 2D polyline in either source or bed-mm coordinates."""
+
+    points: List[Point2D]
+    is_hatch: bool = False
+    is_closed: bool = False
+
+
+@dataclass
+class FilledRegion:
+    """Closed 2D polygon with optional interior holes for hatching."""
+
+    exterior: List[Point2D]
+    holes: List[List[Point2D]] = field(default_factory=list)
+
+
+@dataclass
+class ColourLayer:
+    """Group of drawable outlines, filled regions, and generated hatches for one pen colour."""
+
+    name: str
+    hex_color: str
+    enabled: bool = True
+    outlines: List[Polyline] = field(default_factory=list)
+    regions: List[FilledRegion] = field(default_factory=list)
+    hatches: List[Polyline] = field(default_factory=list)
+
+    def all_polylines(self) -> List[Polyline]:
+        return list(self.outlines) + list(self.hatches)
+
+    def luminance(self) -> float:
+        """Return perceptual luminance in [0.0, 1.0] from hex_color."""
+        hx = self.hex_color.lstrip("#")
+        if len(hx) != 6:
+            return 0.0
+        r = int(hx[0:2], 16) / 255.0
+        g = int(hx[2:4], 16) / 255.0
+        b = int(hx[4:6], 16) / 255.0
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+@dataclass
+class PlotJob:
+    """Complete sliced job ready for preview, G-code export, or streaming."""
+
+    source_path: str
+    layers: List[ColourLayer] = field(default_factory=list)
+    bed_bounds: Optional[Tuple[float, float, float, float]] = None

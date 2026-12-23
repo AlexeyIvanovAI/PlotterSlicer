@@ -1,0 +1,173 @@
+"""Printer connection and live G-code streaming control panel."""
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QComboBox,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from src.hardware.port_detector import detect_serial_ports
+
+
+class PrinterPanel(QWidget):
+    """Right-hand panel for serial port selection, streaming controls, and status log."""
+
+    start_requested = Signal(str, int)    # port, baud_rate
+    pause_requested = Signal()
+    resume_requested = Signal()
+    cancel_requested = Signal()
+    estop_requested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumWidth(260)
+        self.setMaximumWidth(320)
+        self._is_paused = False
+
+        root = QVBoxLayout(self)
+        root.setSpacing(10)
+
+        # Connection group
+        conn_box = QGroupBox("Printer Connection")
+        conn_layout = QVBoxLayout(conn_box)
+
+        port_row = QHBoxLayout()
+        self.port_combo = QComboBox()
+        self.port_combo.setEditable(True)
+        btn_refresh = QPushButton("Refresh")
+        btn_refresh.setFixedWidth(70)
+        btn_refresh.clicked.connect(self.refresh_ports)
+        port_row.addWidget(self.port_combo, 1)
+        port_row.addWidget(btn_refresh)
+        conn_layout.addWidget(QLabel("Serial Port:"))
+        conn_layout.addLayout(port_row)
+
+        baud_row = QHBoxLayout()
+        baud_row.addWidget(QLabel("Baud Rate:"))
+        self.baud_combo = QComboBox()
+        self.baud_combo.addItems(["115200", "250000", "57600", "9600"])
+        self.baud_combo.setCurrentText("115200")
+        baud_row.addWidget(self.baud_combo, 1)
+        conn_layout.addLayout(baud_row)
+        root.addWidget(conn_box)
+
+        # Stream controls group
+        ctrl_box = QGroupBox("Plot Execution")
+        ctrl_layout = QVBoxLayout(ctrl_box)
+
+        self.btn_start = QPushButton("Start Plot")
+        self.btn_start.setStyleSheet(
+            "background-color: #1F7A4C; color: white; font-weight: bold; padding: 8px;"
+        )
+        self.btn_start.clicked.connect(self._on_start)
+        ctrl_layout.addWidget(self.btn_start)
+
+        mid_row = QHBoxLayout()
+        self.btn_pause = QPushButton("Pause")
+        self.btn_pause.setEnabled(False)
+        self.btn_pause.clicked.connect(self._on_pause_resume)
+        self.btn_cancel = QPushButton("Cancel")
+        self.btn_cancel.setEnabled(False)
+        self.btn_cancel.clicked.connect(self.cancel_requested.emit)
+        mid_row.addWidget(self.btn_pause)
+        mid_row.addWidget(self.btn_cancel)
+        ctrl_layout.addLayout(mid_row)
+
+        self.btn_estop = QPushButton("EMERGENCY STOP (M112)")
+        self.btn_estop.setStyleSheet(
+            "background-color: #B82525; color: white; font-weight: bold; padding: 8px;"
+        )
+        self.btn_estop.setEnabled(False)
+        self.btn_estop.clicked.connect(self.estop_requested.emit)
+        ctrl_layout.addWidget(self.btn_estop)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        ctrl_layout.addWidget(self.progress)
+
+        self.status_label = QLabel("Status: Idle")
+        ctrl_layout.addWidget(self.status_label)
+        root.addWidget(ctrl_box)
+
+        # Log output
+        log_box = QGroupBox("Printer Log")
+        log_layout = QVBoxLayout(log_box)
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setMaximumBlockCount(400)
+        log_layout.addWidget(self.log_view)
+        root.addWidget(log_box, 1)
+
+        self.refresh_ports()
+
+    def refresh_ports(self) -> None:
+        current = self.selected_port()
+        self.port_combo.clear()
+        ports = detect_serial_ports()
+        if not ports:
+            self.port_combo.addItem("/dev/ttyUSB0", "/dev/ttyUSB0")
+        else:
+            for info in ports:
+                self.port_combo.addItem(info.display_label(), info.device)
+            # Restore prior selection if still present
+            for i in range(self.port_combo.count()):
+                if self.port_combo.itemData(i) == current:
+                    self.port_combo.setCurrentIndex(i)
+                    break
+
+    def selected_port(self) -> str:
+        idx = self.port_combo.currentIndex()
+        if idx >= 0 and self.port_combo.itemText(idx) == self.port_combo.currentText():
+            data = self.port_combo.itemData(idx)
+            if data:
+                return str(data)
+        return self.port_combo.currentText().split(" - ", 1)[0].strip()
+
+    def selected_baud(self) -> int:
+        return int(self.baud_combo.currentText())
+
+    def append_log(self, msg: str) -> None:
+        self.log_view.appendPlainText(msg)
+
+    def set_progress(self, current: int, total: int) -> None:
+        if total <= 0:
+            self.progress.setValue(0)
+            return
+        pct = int(round(100.0 * current / float(total)))
+        self.progress.setValue(max(0, min(100, pct)))
+        self.status_label.setText(f"Streaming: {current} / {total} ({pct}%)")
+
+    def set_state(self, state: str) -> None:
+        running = state in ("running", "paused")
+        self._is_paused = state == "paused"
+        self.btn_start.setEnabled(not running)
+        self.btn_pause.setEnabled(running)
+        self.btn_pause.setText("Resume" if self._is_paused else "Pause")
+        self.btn_cancel.setEnabled(running)
+        self.btn_estop.setEnabled(running)
+        self.port_combo.setEnabled(not running)
+        self.baud_combo.setEnabled(not running)
+        self.status_label.setText(f"Status: {state.capitalize()}")
+
+    def _on_start(self) -> None:
+        port = self.selected_port()
+        baud = self.selected_baud()
+        if not port:
+            self.append_log("No serial port selected.")
+            return
+        self.progress.setValue(0)
+        self.start_requested.emit(port, baud)
+
+    def _on_pause_resume(self) -> None:
+        if self._is_paused:
+            self.resume_requested.emit()
+        else:
+            self.pause_requested.emit()

@@ -1,0 +1,158 @@
+"""Interactive 2D bed preview canvas with grid, colour layers, hatches, travel moves, zoom/pan."""
+
+from typing import Optional
+
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QWheelEvent
+from PySide6.QtWidgets import QGraphicsScene, QGraphicsView
+
+from src.core.settings import PlotJob, PlotterSettings
+
+
+class BedCanvas(QGraphicsView):
+    """Zoomable, pannable 2D preview of the plotter bed and sliced paths."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._scene = QGraphicsScene(self)
+        self.setScene(self._scene)
+        self.setRenderHint(QPainter.Antialiasing, True)
+        self.setDragMode(QGraphicsView.ScrollHandDrag)
+        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
+        self.setBackgroundBrush(QBrush(QColor("#1B1E24")))
+
+        self._show_travel = False
+        self._show_hatches = True
+        self._last_job: Optional[PlotJob] = None
+        self._last_settings: Optional[PlotterSettings] = None
+
+    def set_show_travel(self, show: bool) -> None:
+        self._show_travel = show
+        if self._last_settings is not None:
+            self.render_job(self._last_job, self._last_settings, fit=False)
+
+    def set_show_hatches(self, show: bool) -> None:
+        self._show_hatches = show
+        if self._last_settings is not None:
+            self.render_job(self._last_job, self._last_settings, fit=False)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        factor = 1.15 if event.angleDelta().y() > 0 else 1.0 / 1.15
+        self.scale(factor, factor)
+
+    def fit_bed(self, settings: Optional[PlotterSettings] = None) -> None:
+        s = settings or self._last_settings
+        if s is None:
+            return
+        rect = QRectF(-12.0, -12.0, s.bed_width_mm + 24.0, s.bed_height_mm + 24.0)
+        self.fitInView(rect, Qt.KeepAspectRatio)
+
+    def _to_scene(self, x_mm: float, y_mm: float, bed_h: float) -> QPointF:
+        # Printer origin (0, 0) is bottom-left; Qt scene Y grows downward.
+        return QPointF(x_mm, bed_h - y_mm)
+
+    def render_job(
+        self,
+        job: Optional[PlotJob],
+        settings: PlotterSettings,
+        fit: bool = False,
+    ) -> None:
+        self._last_job = job
+        self._last_settings = settings
+        self._scene.clear()
+
+        bw = settings.bed_width_mm
+        bh = settings.bed_height_mm
+
+        # Bed plate background
+        bed_pen = QPen(QColor("#5C6773"), 0.8)
+        bed_pen.setCosmetic(False)
+        self._scene.addRect(
+            QRectF(0.0, 0.0, bw, bh),
+            bed_pen,
+            QBrush(QColor("#F7F7F4")),
+        )
+
+        # 10mm minor grid and 50mm major grid
+        minor_pen = QPen(QColor("#E2E5EA"), 0.3)
+        major_pen = QPen(QColor("#C8CDD6"), 0.5)
+
+        x = 10.0
+        while x < bw:
+            pen = major_pen if int(round(x)) % 50 == 0 else minor_pen
+            self._scene.addLine(x, 0.0, x, bh, pen)
+            x += 10.0
+
+        y = 10.0
+        while y < bh:
+            pen = major_pen if int(round(y)) % 50 == 0 else minor_pen
+            self._scene.addLine(0.0, y, bw, y, pen)
+            y += 10.0
+
+        # Printable area guide box
+        pw = settings.print_width_mm
+        ph = settings.print_height_mm
+        px0 = (bw - pw) / 2.0
+        py0 = (bh - ph) / 2.0
+        guide_pen = QPen(QColor("#4FA3D1"), 0.5, Qt.DashLine)
+        self._scene.addRect(QRectF(px0, py0, pw, ph), guide_pen)
+
+        # Origin axes indicator at bottom-left (0, 0)
+        self._scene.addLine(0.0, bh, 15.0, bh, QPen(QColor("#D94A4A"), 1.0))
+        self._scene.addLine(0.0, bh, 0.0, bh - 15.0, QPen(QColor("#3CA35B"), 1.0))
+
+        if job is None:
+            if fit:
+                self.fit_bed(settings)
+            return
+
+        # Optional skirt boundary preview
+        if settings.enable_skirt and job.bed_bounds is not None:
+            min_x, min_y, max_x, max_y = job.bed_bounds
+            m = settings.skirt_margin_mm
+            sx0 = max(0.0, min_x - m)
+            sy0 = max(0.0, min_y - m)
+            sx1 = min(bw, max_x + m)
+            sy1 = min(bh, max_y + m)
+            skirt_pen = QPen(QColor("#E69F00"), 0.5, Qt.DotLine)
+            self._scene.addRect(
+                QRectF(sx0, bh - sy1, sx1 - sx0, sy1 - sy0), skirt_pen
+            )
+
+        # Draw enabled layers and optional travel moves
+        travel_pen = QPen(QColor(80, 175, 220, 120), 0.35, Qt.DashLine)
+        prev_pt: Optional[QPointF] = None
+
+        for layer in job.layers:
+            if not layer.enabled:
+                continue
+            qcolor = QColor(layer.hex_color)
+            if not qcolor.isValid():
+                qcolor = QColor("#111111")
+
+            outline_pen = QPen(qcolor, 0.55, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            hatch_pen = QPen(qcolor, 0.38, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+
+            polys = list(layer.outlines)
+            if self._show_hatches:
+                polys.extend(layer.hatches)
+
+            for poly in polys:
+                if len(poly.points) < 2:
+                    continue
+                first = self._to_scene(poly.points[0][0], poly.points[0][1], bh)
+                if self._show_travel and prev_pt is not None:
+                    self._scene.addLine(
+                        prev_pt.x(), prev_pt.y(), first.x(), first.y(), travel_pen
+                    )
+
+                path = QPainterPath(first)
+                for px, py in poly.points[1:]:
+                    path.lineTo(self._to_scene(px, py, bh))
+                self._scene.addPath(path, hatch_pen if poly.is_hatch else outline_pen)
+                last_x, last_y = poly.points[-1]
+                prev_pt = self._to_scene(last_x, last_y, bh)
+
+        if fit:
+            self.fit_bed(settings)

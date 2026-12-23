@@ -1,0 +1,262 @@
+"""OrcaSlicer-style left settings sidebar for bed, Z/speeds, hatching, raster, and layers."""
+
+from typing import List
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from src.core.settings import ColourLayer, PlotterSettings
+
+
+def _swatch_icon(hex_color: str) -> QIcon:
+    pix = QPixmap(16, 16)
+    col = QColor(hex_color)
+    pix.fill(col if col.isValid() else QColor("#000000"))
+    return QIcon(pix)
+
+
+class SettingsPanel(QScrollArea):
+    """Scrollable sidebar containing plotter settings and colour layer controls."""
+
+    settings_changed = Signal()
+    retrace_requested = Signal()
+    layers_changed = Signal()
+
+    def __init__(self, settings: PlotterSettings, parent=None):
+        super().__init__(parent)
+        self._settings = settings
+        self._updating_layers = False
+        self.setWidgetResizable(True)
+        self.setMinimumWidth(295)
+        self.setMaximumWidth(350)
+
+        container = QWidget()
+        root = QVBoxLayout(container)
+        root.setSpacing(10)
+
+        root.addWidget(self._build_bed_group())
+        root.addWidget(self._build_motion_group())
+        root.addWidget(self._build_hatch_group())
+        root.addWidget(self._build_raster_group())
+        root.addWidget(self._build_layers_group())
+        root.addStretch(1)
+
+        self.setWidget(container)
+
+    def _build_bed_group(self) -> QGroupBox:
+        box = QGroupBox("Bed & Scaling")
+        form = QFormLayout(box)
+
+        self.bed_w = self._dspin(50.0, 500.0, 10.0, 1, self._settings.bed_width_mm)
+        self.bed_h = self._dspin(50.0, 500.0, 10.0, 1, self._settings.bed_height_mm)
+        self.print_w = self._dspin(10.0, 500.0, 5.0, 1, self._settings.print_width_mm)
+        self.print_h = self._dspin(10.0, 500.0, 5.0, 1, self._settings.print_height_mm)
+        self.curve_steps = self._ispin(1, 32, self._settings.curve_steps)
+
+        self.chk_skirt = QCheckBox("Draw skirt boundary")
+        self.chk_skirt.setChecked(self._settings.enable_skirt)
+        self.chk_skirt.toggled.connect(self._on_changed)
+
+        self.chk_optimize = QCheckBox("Optimize path order")
+        self.chk_optimize.setChecked(self._settings.optimize_paths)
+        self.chk_optimize.toggled.connect(self._on_changed)
+
+        form.addRow("Bed Width (mm):", self.bed_w)
+        form.addRow("Bed Height (mm):", self.bed_h)
+        form.addRow("Print Width (mm):", self.print_w)
+        form.addRow("Print Height (mm):", self.print_h)
+        form.addRow("Curve Steps:", self.curve_steps)
+        form.addRow(self.chk_skirt)
+        form.addRow(self.chk_optimize)
+        return box
+
+    def _build_motion_group(self) -> QGroupBox:
+        box = QGroupBox("Pen Height & Speeds")
+        form = QFormLayout(box)
+
+        self.z_draw = self._dspin(-2.0, 20.0, 0.1, 2, self._settings.z_draw_mm)
+        self.z_travel = self._dspin(1.0, 50.0, 0.5, 2, self._settings.z_travel_mm)
+        self.feed_draw = self._ispin(100, 12000, self._settings.feed_draw, step=100)
+        self.feed_travel = self._ispin(100, 15000, self._settings.feed_travel, step=100)
+        self.feed_z = self._ispin(50, 3000, self._settings.feed_z, step=50)
+
+        form.addRow("Z_DRAW (mm):", self.z_draw)
+        form.addRow("Z_TRAVEL (mm):", self.z_travel)
+        form.addRow("Draw Speed (F):", self.feed_draw)
+        form.addRow("Travel Speed (F):", self.feed_travel)
+        form.addRow("Z Speed (F):", self.feed_z)
+        return box
+
+    def _build_hatch_group(self) -> QGroupBox:
+        box = QGroupBox("Shading & Hatching")
+        form = QFormLayout(box)
+
+        self.chk_hatch = QCheckBox("Enable polygon hatching")
+        self.chk_hatch.setChecked(self._settings.hatch_enabled)
+        self.chk_hatch.toggled.connect(self._on_changed)
+
+        self.hatch_spacing = self._dspin(0.3, 15.0, 0.1, 2, self._settings.hatch_spacing_mm)
+        self.hatch_angle = self._dspin(0.0, 180.0, 5.0, 1, self._settings.hatch_angle_deg)
+
+        self.chk_cross_hatch = QCheckBox("Cross-hatch darker regions")
+        self.chk_cross_hatch.setChecked(self._settings.cross_hatch)
+        self.chk_cross_hatch.toggled.connect(self._on_changed)
+
+        form.addRow(self.chk_hatch)
+        form.addRow("Spacing (mm):", self.hatch_spacing)
+        form.addRow("Angle (deg):", self.hatch_angle)
+        form.addRow(self.chk_cross_hatch)
+        return box
+
+    def _build_raster_group(self) -> QGroupBox:
+        box = QGroupBox("Raster Tracing (PNG / JPEG)")
+        form = QFormLayout(box)
+
+        self.raster_colors = self._ispin(1, 12, self._settings.raster_max_colors, emit=False)
+        self.raster_eps = self._dspin(0.3, 10.0, 0.2, 2, self._settings.raster_simplify_eps, emit=False)
+        self.chk_ignore_white = QCheckBox("Ignore white background")
+        self.chk_ignore_white.setChecked(self._settings.raster_ignore_white)
+
+        btn_retrace = QPushButton("Re-Trace Raster Image")
+        btn_retrace.clicked.connect(self._on_retrace)
+
+        form.addRow("Max Colours:", self.raster_colors)
+        form.addRow("Simplify (px):", self.raster_eps)
+        form.addRow(self.chk_ignore_white)
+        form.addRow(btn_retrace)
+        return box
+
+    def _build_layers_group(self) -> QGroupBox:
+        box = QGroupBox("Colour Layers (Plot Order)")
+        vbox = QVBoxLayout(box)
+
+        self.layer_list = QListWidget()
+        self.layer_list.setMaximumHeight(160)
+        self.layer_list.itemChanged.connect(self._on_layer_item_changed)
+        vbox.addWidget(self.layer_list)
+
+        row = QHBoxLayout()
+        btn_up = QPushButton("Move Up")
+        btn_down = QPushButton("Move Down")
+        btn_up.clicked.connect(lambda: self._move_layer(-1))
+        btn_down.clicked.connect(lambda: self._move_layer(1))
+        row.addWidget(btn_up)
+        row.addWidget(btn_down)
+        vbox.addLayout(row)
+        return box
+
+    def _dspin(
+        self, mn: float, mx: float, step: float, dec: int, val: float, emit: bool = True
+    ) -> QDoubleSpinBox:
+        sb = QDoubleSpinBox()
+        sb.setRange(mn, mx)
+        sb.setSingleStep(step)
+        sb.setDecimals(dec)
+        sb.setValue(val)
+        if emit:
+            sb.valueChanged.connect(self._on_changed)
+        return sb
+
+    def _ispin(
+        self, mn: int, mx: int, val: int, step: int = 1, emit: bool = True
+    ) -> QSpinBox:
+        sb = QSpinBox()
+        sb.setRange(mn, mx)
+        sb.setSingleStep(step)
+        sb.setValue(val)
+        if emit:
+            sb.valueChanged.connect(self._on_changed)
+        return sb
+
+    def sync_to_settings(self) -> PlotterSettings:
+        """Write current UI widget values back into the PlotterSettings object."""
+        s = self._settings
+        s.bed_width_mm = self.bed_w.value()
+        s.bed_height_mm = self.bed_h.value()
+        s.print_width_mm = self.print_w.value()
+        s.print_height_mm = self.print_h.value()
+        s.curve_steps = self.curve_steps.value()
+        s.enable_skirt = self.chk_skirt.isChecked()
+        s.optimize_paths = self.chk_optimize.isChecked()
+
+        s.z_draw_mm = self.z_draw.value()
+        s.z_travel_mm = self.z_travel.value()
+        s.feed_draw = self.feed_draw.value()
+        s.feed_travel = self.feed_travel.value()
+        s.feed_z = self.feed_z.value()
+
+        s.hatch_enabled = self.chk_hatch.isChecked()
+        s.hatch_spacing_mm = self.hatch_spacing.value()
+        s.hatch_angle_deg = self.hatch_angle.value()
+        s.cross_hatch = self.chk_cross_hatch.isChecked()
+
+        s.raster_max_colors = self.raster_colors.value()
+        s.raster_simplify_eps = self.raster_eps.value()
+        s.raster_ignore_white = self.chk_ignore_white.isChecked()
+        return s
+
+    def set_z_draw(self, z_val: float) -> None:
+        self.z_draw.blockSignals(True)
+        self.z_draw.setValue(z_val)
+        self.z_draw.blockSignals(False)
+        self._settings.z_draw_mm = z_val
+
+    def populate_layers(self, layers: List[ColourLayer]) -> None:
+        self._updating_layers = True
+        self.layer_list.clear()
+        for idx, layer in enumerate(layers):
+            count = len(layer.outlines) + len(layer.hatches)
+            item = QListWidgetItem(_swatch_icon(layer.hex_color), f"{layer.name} ({count} paths)")
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if layer.enabled else Qt.Unchecked)
+            item.setData(Qt.UserRole, idx)
+            self.layer_list.addItem(item)
+        self._updating_layers = False
+
+    def get_layer_order_and_enabled(self) -> List[tuple]:
+        """Return list of (original_index, enabled_bool) in current UI order."""
+        out = []
+        for row in range(self.layer_list.count()):
+            item = self.layer_list.item(row)
+            out.append((int(item.data(Qt.UserRole)), item.checkState() == Qt.Checked))
+        return out
+
+    def _move_layer(self, delta: int) -> None:
+        row = self.layer_list.currentRow()
+        if row < 0:
+            return
+        new_row = row + delta
+        if not (0 <= new_row < self.layer_list.count()):
+            return
+        self._updating_layers = True
+        item = self.layer_list.takeItem(row)
+        self.layer_list.insertItem(new_row, item)
+        self.layer_list.setCurrentRow(new_row)
+        self._updating_layers = False
+        self.layers_changed.emit()
+
+    def _on_layer_item_changed(self, _item: QListWidgetItem) -> None:
+        if not self._updating_layers:
+            self.layers_changed.emit()
+
+    def _on_changed(self) -> None:
+        self.sync_to_settings()
+        self.settings_changed.emit()
+
+    def _on_retrace(self) -> None:
+        self.sync_to_settings()
+        self.retrace_requested.emit()

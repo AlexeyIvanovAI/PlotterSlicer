@@ -1,0 +1,7 @@
+PySide6>=6.6.0
+svgelements>=1.9.6
+pyserial>=3.5
+opencv-python-headless>=4.9.0
+numpy>=1.26.0
+shapely>=2.0.0
+Pillow>=10.0.0
