@@ -23,12 +23,15 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.settings import (
+    CBN_MODE_COLOURING_PAGE,
+    CBN_MODE_MULTI_PEN,
     PREPROCESS_BRIGHTNESS,
     PREPROCESS_INK,
     SHADING_CROSS,
     SHADING_SERPENTINE,
     SHADING_SQUIGGLE,
     SHADING_STANDARD,
+    VECTORIZE_CBN,
     VECTORIZE_COLOR_ONLY,
     VECTORIZE_LINE_AND_COLOR,
     VECTORIZE_LINE_ONLY,
@@ -47,26 +50,29 @@ def _swatch_icon(hex_color: str) -> QIcon:
 class SettingsPanel(QScrollArea):
     """Scrollable sidebar containing plotter settings and colour layer controls."""
 
-    settings_changed = Signal()
-    retrace_requested = Signal()
-    layers_changed = Signal()
+    settings_changed    = Signal()
+    retrace_requested   = Signal()
+    layers_changed      = Signal()
+    cbn_palette_changed = Signal()
+    cbn_merge_requested = Signal(int)
 
     def __init__(self, settings: PlotterSettings, parent=None):
         super().__init__(parent)
-        self._settings = settings
+        self._settings        = settings
         self._updating_layers = False
         self.setWidgetResizable(True)
         self.setMinimumWidth(295)
         self.setMaximumWidth(350)
 
         container = QWidget()
-        root = QVBoxLayout(container)
+        root      = QVBoxLayout(container)
         root.setSpacing(10)
 
         root.addWidget(self._build_bed_group())
         root.addWidget(self._build_motion_group())
         root.addWidget(self._build_hatch_group())
         root.addWidget(self._build_raster_group())
+        root.addWidget(self._build_cbn_group())
         root.addWidget(self._build_layers_group())
         root.addStretch(1)
 
@@ -158,10 +164,12 @@ class SettingsPanel(QScrollArea):
         self.vec_mode_combo.addItem("Line Art + Colour Shading (Default)", VECTORIZE_LINE_AND_COLOR)
         self.vec_mode_combo.addItem("Line Art Only", VECTORIZE_LINE_ONLY)
         self.vec_mode_combo.addItem("Colour Shading Only", VECTORIZE_COLOR_ONLY)
+        self.vec_mode_combo.addItem("Colour-by-Number (1 to X)", VECTORIZE_CBN)
         for i in range(self.vec_mode_combo.count()):
             if self.vec_mode_combo.itemData(i) == self._settings.vectorize_mode:
                 self.vec_mode_combo.setCurrentIndex(i)
                 break
+        self.vec_mode_combo.currentIndexChanged.connect(self._on_vec_mode_changed)
 
         self.prep_mode_combo = QComboBox()
         self.prep_mode_combo.addItem("Ink Extraction (Anime/Art)", PREPROCESS_INK)
@@ -173,7 +181,7 @@ class SettingsPanel(QScrollArea):
 
         self.line_sens      = self._slider(1, 15, self._settings.line_art_sensitivity)
         self.line_tex_clean = self._slider(0, 10, self._settings.line_art_texture_cleanup)
-        self.potrace_turd   = self._ispin(0, 200, self._settings.potrace_turdsize, step=5, emit=False)
+        self.potrace_turd   = self._ispin(0, 250, self._settings.potrace_turdsize, step=5, emit=False)
         self.potrace_alpha  = self._dspin(0.0, 1.34, 0.1, 2, self._settings.potrace_alphamax, emit=False)
 
         self.raster_colors   = self._slider(1, 12, self._settings.raster_max_colors)
@@ -200,6 +208,45 @@ class SettingsPanel(QScrollArea):
         form.addRow(self.chk_ignore_white)
         form.addRow(btn_retrace)
         return box
+
+    def _build_cbn_group(self) -> QGroupBox:
+        self.cbn_box = QGroupBox("Colour-by-Number (1 to X)")
+        vbox         = QVBoxLayout(self.cbn_box)
+        form         = QFormLayout()
+
+        self.cbn_auto_chk = QCheckBox("Auto-recommend X colours")
+        self.cbn_auto_chk.setChecked(self._settings.cbn_auto_colors)
+        self.cbn_auto_chk.toggled.connect(self._on_cbn_auto_toggled)
+
+        self.cbn_count_spin = self._ispin(2, 12, self._settings.cbn_color_count, emit=False)
+        self.cbn_count_spin.setEnabled(not self._settings.cbn_auto_colors)
+
+        self.cbn_mode_combo = QComboBox()
+        self.cbn_mode_combo.addItem("Colouring Page (Outlines + Numbers)", CBN_MODE_COLOURING_PAGE)
+        self.cbn_mode_combo.addItem("Multi-Pen Plot (Shaded Layers)", CBN_MODE_MULTI_PEN)
+        self.cbn_mode_combo.currentIndexChanged.connect(self._on_changed)
+
+        self.cbn_legend_chk = QCheckBox("Include bottom legend")
+        self.cbn_legend_chk.setChecked(self._settings.cbn_include_legend)
+        self.cbn_legend_chk.toggled.connect(self._on_changed)
+
+        form.addRow(self.cbn_auto_chk)
+        form.addRow("Colours (X):", self.cbn_count_spin)
+        form.addRow("CBN Plot Mode:", self.cbn_mode_combo)
+        form.addRow(self.cbn_legend_chk)
+        vbox.addLayout(form)
+
+        self.cbn_palette_list = QListWidget()
+        self.cbn_palette_list.setMaximumHeight(130)
+        self.cbn_palette_list.itemChanged.connect(self._on_cbn_item_changed)
+        vbox.addWidget(self.cbn_palette_list)
+
+        btn_merge = QPushButton("Merge Selected Colour...")
+        btn_merge.clicked.connect(self._on_cbn_merge_clicked)
+        vbox.addWidget(btn_merge)
+
+        self.cbn_box.setVisible(self._settings.vectorize_mode == VECTORIZE_CBN)
+        return self.cbn_box
 
     def _build_layers_group(self) -> QGroupBox:
         box = QGroupBox("Colour Layers (Plot Order)")
@@ -288,7 +335,50 @@ class SettingsPanel(QScrollArea):
         s.raster_min_area_px       = self.raster_min_area.value()
         s.raster_simplify_eps      = self.raster_eps.value()
         s.raster_ignore_white      = self.chk_ignore_white.isChecked()
+
+        s.cbn_auto_colors    = self.cbn_auto_chk.isChecked()
+        s.cbn_color_count    = self.cbn_count_spin.value()
+        s.cbn_plot_mode      = str(self.cbn_mode_combo.currentData())
+        s.cbn_include_legend = self.cbn_legend_chk.isChecked()
         return s
+
+    def populate_cbn_palette(self, palette) -> None:
+        self._updating_layers = True
+        self.cbn_palette_list.clear()
+        for entry in palette:
+            suffix = f" -> #{entry.merged_into}" if entry.merged_into else ""
+            item   = QListWidgetItem(_swatch_icon(entry.hex_color), f"{entry.index} - {entry.name} ({entry.hex_color}){suffix}")
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if entry.enabled else Qt.Unchecked)
+            item.setData(Qt.UserRole, entry.index)
+            self.cbn_palette_list.addItem(item)
+        self.cbn_count_spin.blockSignals(True)
+        self.cbn_count_spin.setValue(max(2, len(palette)))
+        self.cbn_count_spin.blockSignals(False)
+        self._updating_layers = False
+
+    def get_cbn_enabled_map(self) -> dict:
+        out = {}
+        for row in range(self.cbn_palette_list.count()):
+            item = self.cbn_palette_list.item(row)
+            out[int(item.data(Qt.UserRole))] = item.checkState() == Qt.Checked
+        return out
+
+    def _on_vec_mode_changed(self) -> None:
+        is_cbn = str(self.vec_mode_combo.currentData()) == VECTORIZE_CBN
+        self.cbn_box.setVisible(is_cbn)
+
+    def _on_cbn_auto_toggled(self, checked: bool) -> None:
+        self.cbn_count_spin.setEnabled(not checked)
+
+    def _on_cbn_item_changed(self, _item: QListWidgetItem) -> None:
+        if not self._updating_layers:
+            self.cbn_palette_changed.emit()
+
+    def _on_cbn_merge_clicked(self) -> None:
+        item = self.cbn_palette_list.currentItem()
+        if item is not None:
+            self.cbn_merge_requested.emit(int(item.data(Qt.UserRole)))
 
     def set_z_draw(self, z_val: float) -> None:
         self.z_draw.blockSignals(True)

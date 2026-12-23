@@ -8,6 +8,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMainWindow,
     QMessageBox,
@@ -19,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.gcode import generate_gcode
-from src.core.settings import ColourLayer, PlotJob, PlotterSettings
+from src.core.settings import VECTORIZE_CBN, ColourLayer, PlotJob, PlotterSettings
 from src.core.time_estimator import estimate_gcode_time, format_duration
 from src.hardware.streamer import GCodeStreamer
 from src.slicer.calibration import generate_calibration_job
@@ -30,6 +31,8 @@ from src.ui.pen_swap_dialog import PenSwapDialog
 from src.ui.printer_panel import PrinterPanel
 from src.ui.settings_panel import SettingsPanel
 from src.ui.styles import DARK_STYLESHEET
+from src.vision.colour_by_number import CbnDocument, build_cbn_job, generate_cbn_document
+from src.vision.raster_tracer import _load_rgb_array
 from src.vision.svg_exporter import export_job_to_svg
 
 
@@ -45,12 +48,13 @@ class MainWindow(QMainWindow):
         self.resize(1380, 880)
         self.setStyleSheet(DARK_STYLESHEET)
 
-        self.settings = PlotterSettings()
-        self.source_path: Optional[str] = None
-        self.raw_layers: List[ColourLayer] = []
-        self.slicer_job: Optional[PlotJob] = None
-        self.calibration_job: Optional[PlotJob] = None
-        self.streamer: Optional[GCodeStreamer] = None
+        self.settings        = PlotterSettings()
+        self.source_path:    Optional[str]         = None
+        self.raw_layers:     List[ColourLayer]     = []
+        self.slicer_job:     Optional[PlotJob]     = None
+        self.cbn_doc:        Optional[CbnDocument] = None
+        self.calibration_job: Optional[PlotJob]    = None
+        self.streamer:       Optional[GCodeStreamer] = None
 
         self._build_toolbar()
         self._build_layout()
@@ -89,7 +93,7 @@ class MainWindow(QMainWindow):
 
     def _build_layout(self) -> None:
         central = QWidget()
-        outer = QVBoxLayout(central)
+        outer   = QVBoxLayout(central)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
@@ -100,7 +104,7 @@ class MainWindow(QMainWindow):
         self.top_tabs.currentChanged.connect(self._on_tab_changed)
         outer.addWidget(self.top_tabs)
 
-        body = QWidget()
+        body   = QWidget()
         layout = QHBoxLayout(body)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(6)
@@ -109,6 +113,8 @@ class MainWindow(QMainWindow):
         self.settings_panel.settings_changed.connect(self.reslice_current)
         self.settings_panel.retrace_requested.connect(self.retrace_current)
         self.settings_panel.layers_changed.connect(self.apply_layer_changes)
+        self.settings_panel.cbn_palette_changed.connect(self._on_cbn_palette_changed)
+        self.settings_panel.cbn_merge_requested.connect(self._on_cbn_merge)
 
         self.calibration_panel = CalibrationPanel()
         self.calibration_panel.test_selected.connect(self._generate_calibration)
@@ -123,6 +129,7 @@ class MainWindow(QMainWindow):
         self.left_stack.setMaximumWidth(350)
 
         self.canvas = BedCanvas()
+        self.canvas.region_clicked.connect(self._on_cbn_region_clicked)
 
         self.printer_panel = PrinterPanel()
         self.printer_panel.start_requested.connect(self.start_plot)
@@ -188,8 +195,22 @@ class MainWindow(QMainWindow):
                     self.printer_panel.append_log(
                         "Warning: 'potrace' not installed (using fallback tracer). Install with: sudo apt install -y potrace"
                     )
-            self.raw_layers = load_raw_layers(path, self.settings)
             self.source_path = path
+
+            if ext != ".svg" and self.settings.vectorize_mode == VECTORIZE_CBN:
+                rgb              = _load_rgb_array(path)
+                self.cbn_doc     = generate_cbn_document(rgb, path, self.settings)
+                self.raw_layers  = []
+                self.settings_panel.populate_cbn_palette(self.cbn_doc.palette)
+                self._rebuild_cbn(fit=True)
+                self.printer_panel.append_log(
+                    f"Loaded CBN {Path(path).name}: {len(self.cbn_doc.palette)} colours, {len(self.cbn_doc.regions)} regions."
+                )
+                return
+
+            self.cbn_doc    = None
+            self.canvas.set_cbn_hit_polys([])
+            self.raw_layers = load_raw_layers(path, self.settings)
             self.slicer_job = process_layers(path, self.raw_layers, self.settings)
             self.settings_panel.populate_layers(self.slicer_job.layers)
             if not self._is_calibration_mode():
@@ -201,6 +222,53 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "Load Error", f"Failed to load file:\n{exc}")
 
+    def _rebuild_cbn(self, fit: bool = False) -> None:
+        if self.cbn_doc is None: return
+        self.slicer_job, hit_polys = build_cbn_job(self.cbn_doc, self.settings)
+        self.canvas.set_cbn_hit_polys(hit_polys)
+        self.settings_panel.populate_layers(self.slicer_job.layers)
+        if not self._is_calibration_mode():
+            self.canvas.render_job(self.slicer_job, self.settings, fit=fit)
+            self._update_stats()
+
+    def _on_cbn_palette_changed(self) -> None:
+        if self.cbn_doc is None: return
+        enabled_map = self.settings_panel.get_cbn_enabled_map()
+        for entry in self.cbn_doc.palette:
+            if entry.index in enabled_map:
+                entry.enabled = enabled_map[entry.index]
+        self._rebuild_cbn(fit=False)
+
+    def _on_cbn_merge(self, src_idx: int) -> None:
+        if self.cbn_doc is None: return
+        choices = [f"{p.index} - {p.name}" for p in self.cbn_doc.palette if p.index != src_idx and p.merged_into is None]
+        if not choices: return
+        choice, ok = QInputDialog.getItem(self, "Merge Colour", f"Merge colour #{src_idx} into:", choices, 0, False)
+        if not ok: return
+        dst_idx = int(choice.split(" - ", 1)[0])
+        for entry in self.cbn_doc.palette:
+            if entry.index == src_idx:
+                entry.merged_into = dst_idx
+        self.settings_panel.populate_cbn_palette(self.cbn_doc.palette)
+        self._rebuild_cbn(fit=False)
+
+    def _on_cbn_region_clicked(self, region_id: int) -> None:
+        if self.cbn_doc is None or self.settings.vectorize_mode != VECTORIZE_CBN:
+            return
+        reg = next((r for r in self.cbn_doc.regions if r.region_id == region_id), None)
+        if reg is None: return
+
+        choices = ["0 - Blank / Unnumbered"] + [
+            f"{p.index} - {p.name}" for p in self.cbn_doc.palette if p.merged_into is None
+        ]
+        cur_pos = next((i for i, c in enumerate(choices) if c.startswith(f"{reg.color_idx} - ")), 0)
+        choice, ok = QInputDialog.getItem(
+            self, "Reassign Region Colour", f"Region #{region_id} -> assign to:", choices, cur_pos, False
+        )
+        if not ok: return
+        reg.color_idx = int(choice.split(" - ", 1)[0])
+        self._rebuild_cbn(fit=False)
+
     def retrace_current(self) -> None:
         if not self.source_path:
             return
@@ -210,6 +278,9 @@ class MainWindow(QMainWindow):
         self.settings_panel.sync_to_settings()
         if self._is_calibration_mode():
             self._generate_calibration(self.calibration_panel.current_test_key())
+            return
+        if self.cbn_doc is not None and self.settings.vectorize_mode == VECTORIZE_CBN:
+            self._rebuild_cbn(fit=False)
             return
         if not self.source_path or not self.raw_layers:
             self.canvas.render_job(None, self.settings, fit=False)

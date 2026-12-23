@@ -1,5 +1,5 @@
 # @author Alexey Ivanov
-"""Potrace CLI wrapper for Inkscape-grade Bezier line-art vectorization."""
+"""Potrace CLI wrapper with Scharr sharpness gating and auto-scaled speckle cleanup."""
 
 from pathlib import Path
 import shutil
@@ -13,7 +13,6 @@ from PIL import Image
 
 from src.core.settings import (
     PREPROCESS_BRIGHTNESS,
-    PREPROCESS_INK,
     ColourLayer,
     PlotterSettings,
     Polyline,
@@ -23,6 +22,17 @@ from src.slicer.svg_parser import parse_svg
 
 def is_potrace_available() -> bool:
     return shutil.which("potrace") is not None
+
+
+def _scharr_edge_gate(gray: np.ndarray, sens: int, tc: int) -> np.ndarray:
+    """Return mask of regions with crisp local gradient (drops blurry/soft background grime)."""
+    gx   = cv2.Scharr(gray, cv2.CV_32F, 1, 0)
+    gy   = cv2.Scharr(gray, cv2.CV_32F, 0, 1)
+    grad = cv2.magnitude(gx, gy)
+    # Dilate slightly so the center of a 2px ink line stays inside the edge gate.
+    grad_dil = cv2.dilate(grad, np.ones((3, 3), np.uint8))
+    thr      = max(25.0, 95.0 - sens * 4.5 + tc * 4.5)
+    return (grad_dil >= thr).astype(np.uint8) * 255
 
 
 def _build_bw_bitmap(rgb: np.ndarray, settings: PlotterSettings) -> tuple[np.ndarray, float]:
@@ -41,25 +51,31 @@ def _build_bw_bitmap(rgb: np.ndarray, settings: PlotterSettings) -> tuple[np.nda
     sens = max(1, min(15, int(settings.line_art_sensitivity)))
 
     if settings.potrace_preprocess == PREPROCESS_BRIGHTNESS:
-        # Classic Inkscape Brightness Cutoff: simple smoothed threshold.
         blurred = cv2.GaussianBlur(gray, (3, 3), 0.8)
         cutoff  = max(40, min(230, 95 + sens * 8))
-        return (blurred < cutoff).astype(np.uint8) * 255, scale
+        raw_ink = (blurred < cutoff).astype(np.uint8) * 255
+    else:
+        filtered = cv2.bilateralFilter(gray, d=5, sigmaColor=20, sigmaSpace=20)
+        blur_bg  = cv2.GaussianBlur(filtered, (0, 0), 7.0 * scale)
+        dodge    = cv2.divide(filtered, blur_bg, scale=255)
+        dodge_th = min(248, 224 + int(sens * 1.5))
+        dark_ink = (dodge < dodge_th).astype(np.uint8) * 255
+        gate     = _scharr_edge_gate(filtered, sens, tc)
+        raw_ink  = cv2.bitwise_and(dark_ink, gate)
 
-    # Default Ink Extraction: soft dodge dark-line isolation drops flat colour backgrounds.
-    filtered = cv2.bilateralFilter(gray, d=5, sigmaColor=20, sigmaSpace=20)
-    blur_bg  = cv2.GaussianBlur(filtered, (0, 0), 7.0 * scale)
-    dodge    = cv2.divide(filtered, blur_bg, scale=255)
-    dodge_th = min(248, 224 + int(sens * 1.5))
-    return (dodge < dodge_th).astype(np.uint8) * 255, scale
+    # Kill 1-2px dirt dots before Potrace runs.
+    k2      = np.ones((2, 2), np.uint8)
+    cleaned = cv2.morphologyEx(raw_ink, cv2.MORPH_OPEN, k2)
+    cleaned = cv2.morphologyEx(cleaned, cv2.MORPH_CLOSE, k2)
+    return cleaned, scale
 
 
 def _rescale_polylines(polylines: List[Polyline], inv_scale: float) -> List[Polyline]:
-    if abs(inv_scale - 1.0) < 1e-6:
-        return polylines
+    # Potrace writes 72-DPI pt (parsed at 96 DPI by svgelements -> 4/3x), already Y-down.
+    pt_to_px = 0.75 * inv_scale
     return [
         Polyline(
-            points=[(x * inv_scale, y * inv_scale) for x, y in p.points],
+            points=[(x * pt_to_px, y * pt_to_px) for x, y in p.points],
             is_hatch=p.is_hatch,
             is_closed=p.is_closed,
         )
@@ -77,12 +93,12 @@ def extract_potrace_line_art(rgb: np.ndarray, settings: PlotterSettings) -> Colo
         )
 
     ink_mask, scale = _build_bw_bitmap(rgb, settings)
-    # Potrace traces black pixels (0) on white background (255).
-    bw_img = Image.fromarray(255 - ink_mask, mode="L").convert("1")
+    bw_img          = Image.fromarray(255 - ink_mask, mode="L").convert("1")
 
-    turdsize = max(0, int(settings.potrace_turdsize))
-    alphamax = max(0.0, min(1.34, float(settings.potrace_alphamax)))
-    opttol   = max(0.0, float(settings.potrace_opttolerance))
+    area_scale = (ink_mask.shape[0] * ink_mask.shape[1]) / (1280.0 * 1850.0)
+    turdsize   = max(0, int(round(settings.potrace_turdsize * max(0.5, area_scale))))
+    alphamax   = max(0.0, min(1.34, float(settings.potrace_alphamax)))
+    opttol     = max(0.0, float(settings.potrace_opttolerance))
 
     with tempfile.TemporaryDirectory() as tmp:
         bmp_path = Path(tmp) / "input.bmp"
@@ -99,7 +115,6 @@ def extract_potrace_line_art(rgb: np.ndarray, settings: PlotterSettings) -> Colo
             str(bmp_path),
         ]
         subprocess.run(cmd, check=True, capture_output=True, text=True)
-
         svg_layers = parse_svg(str(svg_path), curve_steps=settings.curve_steps)
 
     outlines: List[Polyline] = []

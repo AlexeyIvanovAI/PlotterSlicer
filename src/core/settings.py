@@ -15,6 +15,10 @@ SHADING_CROSS = "cross_hatch"
 VECTORIZE_LINE_AND_COLOR = "line_and_color"
 VECTORIZE_LINE_ONLY      = "line_only"
 VECTORIZE_COLOR_ONLY     = "color_only"
+VECTORIZE_CBN            = "colour_by_number"
+
+CBN_MODE_COLOURING_PAGE = "cbn_colouring_page"
+CBN_MODE_MULTI_PEN      = "cbn_multi_pen"
 
 PREPROCESS_INK        = "ink_extraction"
 PREPROCESS_BRIGHTNESS = "brightness_cutoff"
@@ -61,7 +65,7 @@ class PlotterSettings:
     # Two-pass raster-to-vector tracing (PNG / JPEG)
     vectorize_mode:           str   = VECTORIZE_LINE_AND_COLOR
     potrace_preprocess:       str   = PREPROCESS_INK
-    potrace_turdsize:         int   = 20
+    potrace_turdsize:         int   = 25
     potrace_alphamax:         float = 1.0
     potrace_opttolerance:     float = 0.2
     line_art_sensitivity:     int   = 7
@@ -73,6 +77,12 @@ class PlotterSettings:
     raster_min_area_px:       float = 80.0
     raster_ignore_white:      bool  = True
     raster_white_threshold:   int   = 230
+
+    # Colour-by-Number settings
+    cbn_auto_colors:    bool = True
+    cbn_color_count:    int  = 6
+    cbn_plot_mode:      str  = CBN_MODE_COLOURING_PAGE
+    cbn_include_legend: bool = True
 
     # Path optimization
     optimize_paths: bool = True

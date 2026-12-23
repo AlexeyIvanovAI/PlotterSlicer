@@ -1,17 +1,20 @@
 # @author Alexey Ivanov
 """Interactive 2D bed preview canvas with grid, colour layers, hatches, travel moves, zoom/pan."""
 
-from typing import Optional
+from typing import List, Optional, Tuple
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QWheelEvent
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QMouseEvent, QPainter, QPainterPath, QPen, QWheelEvent
 from PySide6.QtWidgets import QGraphicsScene, QGraphicsView
+from shapely.geometry import Point, Polygon
 
-from src.core.settings import PlotJob, PlotterSettings
+from src.core.settings import PlotJob, PlotterSettings, Point2D
 
 
 class BedCanvas(QGraphicsView):
     """Zoomable, pannable 2D preview of the plotter bed and sliced paths."""
+
+    region_clicked = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -23,10 +26,44 @@ class BedCanvas(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
         self.setBackgroundBrush(QBrush(QColor("#1B1E24")))
 
-        self._show_travel = False
-        self._show_hatches = True
-        self._last_job: Optional[PlotJob] = None
+        self._show_travel   = False
+        self._show_hatches  = True
+        self._last_job:      Optional[PlotJob]         = None
         self._last_settings: Optional[PlotterSettings] = None
+        self._cbn_hits:      List[Tuple[int, int, Polygon]] = []
+        self._press_pos:     Optional[QPoint]          = None
+
+    def set_cbn_hit_polys(self, hit_polys: List[Tuple[int, int, List[Point2D]]]) -> None:
+        self._cbn_hits = [
+            (rid, cidx, Polygon(pts))
+            for rid, cidx, pts in hit_polys
+            if len(pts) >= 3
+        ]
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.LeftButton:
+            self._press_pos = event.pos()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        super().mouseReleaseEvent(event)
+        if event.button() != Qt.LeftButton or self._press_pos is None:
+            return
+        if (event.pos() - self._press_pos).manhattanLength() > 4:
+            return
+        if not self._cbn_hits or self._last_settings is None:
+            return
+
+        scene_pt = self.mapToScene(event.pos())
+        bx       = float(scene_pt.x())
+        by       = float(self._last_settings.bed_height_mm - scene_pt.y())
+        pt       = Point(bx, by)
+
+        # Pick smallest containing polygon so inner islands win over outer backdrops.
+        matches = [(poly.area, rid) for rid, _cidx, poly in self._cbn_hits if poly.contains(pt)]
+        if matches:
+            matches.sort(key=lambda item: item[0])
+            self.region_clicked.emit(matches[0][1])
 
     def set_show_travel(self, show: bool) -> None:
         self._show_travel = show
