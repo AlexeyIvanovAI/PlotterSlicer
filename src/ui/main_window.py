@@ -288,10 +288,11 @@ class MainWindow(QMainWindow):
             return
         order = self.settings_panel.get_layer_order_and_enabled()
         reordered_raw: List[ColourLayer] = []
-        for orig_idx, enabled in order:
+        for orig_idx, enabled, shading_enabled in order:
             if 0 <= orig_idx < len(self.raw_layers):
                 lyr = self.raw_layers[orig_idx]
                 lyr.enabled = enabled
+                lyr.shading_enabled = shading_enabled
                 reordered_raw.append(lyr)
         self.raw_layers = reordered_raw
         self.reslice_current()

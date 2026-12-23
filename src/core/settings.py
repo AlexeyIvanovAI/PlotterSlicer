@@ -11,6 +11,10 @@ SHADING_SERPENTINE = "serpentine_hatch"
 SHADING_STANDARD = "standard_hatch"
 SHADING_CROSS = "cross_hatch"
 
+VECTORIZE_LINE_AND_COLOR = "line_and_color"
+VECTORIZE_LINE_ONLY = "line_only"
+VECTORIZE_COLOR_ONLY = "color_only"
+
 
 @dataclass
 class PlotterSettings:
@@ -48,11 +52,16 @@ class PlotterSettings:
     cross_hatch: bool = False
     cross_hatch_dark_threshold: float = 0.45
 
-    # Raster-to-vector tracing (PNG / JPEG)
-    raster_max_colors: int = 4
+    # Two-pass raster-to-vector tracing (PNG / JPEG)
+    vectorize_mode: str = VECTORIZE_LINE_AND_COLOR
+    line_art_sensitivity: int = 7
+    line_art_min_length_px: float = 12.0
+    raster_max_colors: int = 5
+    raster_smoothing: int = 5
     raster_simplify_eps: float = 1.5
-    raster_min_area_px: float = 40.0
+    raster_min_area_px: float = 80.0
     raster_ignore_white: bool = True
+    raster_white_threshold: int = 230
 
     # Path optimization
     optimize_paths: bool = True
@@ -88,6 +97,7 @@ class ColourLayer:
     name: str
     hex_color: str
     enabled: bool = True
+    shading_enabled: bool = True
     outlines: List[Polyline] = field(default_factory=list)
     regions: List[FilledRegion] = field(default_factory=list)
     hatches: List[Polyline] = field(default_factory=list)

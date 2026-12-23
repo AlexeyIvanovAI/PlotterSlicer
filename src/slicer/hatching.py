@@ -220,7 +220,7 @@ def generate_layer_hatches(
     layer: ColourLayer, settings: PlotterSettings, single_layer: bool = False
 ) -> List[Polyline]:
     """Generate shaded/hatched polylines for all filled regions in a ColourLayer."""
-    if not settings.hatch_enabled or not layer.regions:
+    if not settings.hatch_enabled or not layer.shading_enabled or not layer.regions:
         return []
 
     mode = settings.shading_mode

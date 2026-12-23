@@ -6,7 +6,7 @@ from src.core.settings import PlotJob, PlotterSettings
 
 
 def export_job_to_svg(job: PlotJob, settings: PlotterSettings, output_path: str) -> None:
-    """Write enabled layers (outlines + hatches) to an SVG in bed-mm coordinates."""
+    """Write enabled layers (line-art + colour fills/hatches) to an SVG in bed-mm coordinates."""
     w = settings.bed_width_mm
     h = settings.bed_height_mm
 
@@ -23,11 +23,16 @@ def export_job_to_svg(job: PlotJob, settings: PlotterSettings, output_path: str)
     for layer in job.layers:
         if not layer.enabled:
             continue
+        group_id = (
+            "line-art"
+            if layer.name.lower().startswith("line art")
+            else layer.name.replace(" ", "_").replace("(", "").replace(")", "")
+        )
         group = ET.SubElement(
             svg,
             "g",
             attrib={
-                "id": layer.name.replace(" ", "_"),
+                "id": group_id,
                 "stroke": layer.hex_color,
                 "fill": "none",
                 "stroke-width": "0.4",

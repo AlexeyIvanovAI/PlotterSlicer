@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QScrollArea,
+    QSlider,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -25,6 +26,9 @@ from src.core.settings import (
     SHADING_SERPENTINE,
     SHADING_SQUIGGLE,
     SHADING_STANDARD,
+    VECTORIZE_COLOR_ONLY,
+    VECTORIZE_LINE_AND_COLOR,
+    VECTORIZE_LINE_ONLY,
     ColourLayer,
     PlotterSettings,
 )
@@ -138,18 +142,38 @@ class SettingsPanel(QScrollArea):
         return box
 
     def _build_raster_group(self) -> QGroupBox:
-        box = QGroupBox("Raster Tracing (PNG / JPEG)")
+        box = QGroupBox("Raster Vectorizer (PNG / JPEG)")
         form = QFormLayout(box)
 
-        self.raster_colors = self._ispin(1, 12, self._settings.raster_max_colors, emit=False)
+        self.vec_mode_combo = QComboBox()
+        self.vec_mode_combo.addItem("Line Art + Colour Shading (Default)", VECTORIZE_LINE_AND_COLOR)
+        self.vec_mode_combo.addItem("Line Art Only", VECTORIZE_LINE_ONLY)
+        self.vec_mode_combo.addItem("Colour Shading Only", VECTORIZE_COLOR_ONLY)
+        for i in range(self.vec_mode_combo.count()):
+            if self.vec_mode_combo.itemData(i) == self._settings.vectorize_mode:
+                self.vec_mode_combo.setCurrentIndex(i)
+                break
+
+        self.line_sens = self._slider(1, 15, self._settings.line_art_sensitivity)
+        self.line_min_len = self._dspin(2.0, 100.0, 2.0, 1, self._settings.line_art_min_length_px, emit=False)
+
+        self.raster_colors = self._slider(1, 12, self._settings.raster_max_colors)
+        self.raster_smooth = self._slider(1, 10, self._settings.raster_smoothing)
+        self.raster_min_area = self._dspin(10.0, 1000.0, 10.0, 0, self._settings.raster_min_area_px, emit=False)
         self.raster_eps = self._dspin(0.3, 10.0, 0.2, 2, self._settings.raster_simplify_eps, emit=False)
-        self.chk_ignore_white = QCheckBox("Ignore white background")
+
+        self.chk_ignore_white = QCheckBox("Skip White / Highlights")
         self.chk_ignore_white.setChecked(self._settings.raster_ignore_white)
 
-        btn_retrace = QPushButton("Re-Trace Raster Image")
+        btn_retrace = QPushButton("Re-Trace Image")
         btn_retrace.clicked.connect(self._on_retrace)
 
+        form.addRow("Vectorize Mode:", self.vec_mode_combo)
+        form.addRow("Line Sensitivity:", self.line_sens)
+        form.addRow("Min Line Len (px):", self.line_min_len)
         form.addRow("Max Colours:", self.raster_colors)
+        form.addRow("Smoothing:", self.raster_smooth)
+        form.addRow("Min Area (px):", self.raster_min_area)
         form.addRow("Simplify (px):", self.raster_eps)
         form.addRow(self.chk_ignore_white)
         form.addRow(btn_retrace)
@@ -160,19 +184,28 @@ class SettingsPanel(QScrollArea):
         vbox = QVBoxLayout(box)
 
         self.layer_list = QListWidget()
-        self.layer_list.setMaximumHeight(160)
+        self.layer_list.setMaximumHeight(165)
         self.layer_list.itemChanged.connect(self._on_layer_item_changed)
         vbox.addWidget(self.layer_list)
 
         row = QHBoxLayout()
-        btn_up = QPushButton("Move Up")
-        btn_down = QPushButton("Move Down")
+        btn_up = QPushButton("Up")
+        btn_down = QPushButton("Down")
+        btn_shade = QPushButton("Toggle Shade")
         btn_up.clicked.connect(lambda: self._move_layer(-1))
         btn_down.clicked.connect(lambda: self._move_layer(1))
+        btn_shade.clicked.connect(self._toggle_selected_layer_shading)
         row.addWidget(btn_up)
         row.addWidget(btn_down)
+        row.addWidget(btn_shade)
         vbox.addLayout(row)
         return box
+
+    def _slider(self, mn: int, mx: int, val: int) -> QSlider:
+        sl = QSlider(Qt.Horizontal)
+        sl.setRange(mn, mx)
+        sl.setValue(val)
+        return sl
 
     def _dspin(
         self, mn: float, mx: float, step: float, dec: int, val: float, emit: bool = True
@@ -220,7 +253,12 @@ class SettingsPanel(QScrollArea):
         s.hatch_angle_deg = self.hatch_angle.value()
         s.cross_hatch = s.shading_mode == SHADING_CROSS
 
+        s.vectorize_mode = str(self.vec_mode_combo.currentData())
+        s.line_art_sensitivity = self.line_sens.value()
+        s.line_art_min_length_px = self.line_min_len.value()
         s.raster_max_colors = self.raster_colors.value()
+        s.raster_smoothing = self.raster_smooth.value()
+        s.raster_min_area_px = self.raster_min_area.value()
         s.raster_simplify_eps = self.raster_eps.value()
         s.raster_ignore_white = self.chk_ignore_white.isChecked()
         return s
@@ -236,20 +274,42 @@ class SettingsPanel(QScrollArea):
         self.layer_list.clear()
         for idx, layer in enumerate(layers):
             count = len(layer.outlines) + len(layer.hatches)
-            item = QListWidgetItem(_swatch_icon(layer.hex_color), f"{layer.name} ({count} paths)")
+            shade_tag = "shaded" if (layer.shading_enabled and layer.regions) else "outline"
+            item = QListWidgetItem(
+                _swatch_icon(layer.hex_color),
+                f"{layer.name} [{shade_tag}] ({count})",
+            )
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
             item.setCheckState(Qt.Checked if layer.enabled else Qt.Unchecked)
             item.setData(Qt.UserRole, idx)
+            item.setData(Qt.UserRole + 1, layer.shading_enabled)
             self.layer_list.addItem(item)
         self._updating_layers = False
 
     def get_layer_order_and_enabled(self) -> List[tuple]:
-        """Return list of (original_index, enabled_bool) in current UI order."""
+        """Return list of (original_index, enabled_bool, shading_enabled_bool) in UI order."""
         out = []
         for row in range(self.layer_list.count()):
             item = self.layer_list.item(row)
-            out.append((int(item.data(Qt.UserRole)), item.checkState() == Qt.Checked))
+            out.append(
+                (
+                    int(item.data(Qt.UserRole)),
+                    item.checkState() == Qt.Checked,
+                    bool(item.data(Qt.UserRole + 1)),
+                )
+            )
         return out
+
+    def _toggle_selected_layer_shading(self) -> None:
+        row = self.layer_list.currentRow()
+        if row < 0:
+            return
+        item = self.layer_list.item(row)
+        cur = bool(item.data(Qt.UserRole + 1))
+        self._updating_layers = True
+        item.setData(Qt.UserRole + 1, not cur)
+        self._updating_layers = False
+        self.layers_changed.emit()
 
     def _move_layer(self, delta: int) -> None:
         row = self.layer_list.currentRow()
