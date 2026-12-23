@@ -91,7 +91,7 @@ def _modulate_segment(
         t         = i / float(num_steps)
         dist      = t * length
         edge_dist = min(dist, length - dist)
-        taper     = min(1.0, edge_dist / max(0.35, amp))
+        taper     = min(1.0, edge_dist / max(0.6, amp * 1.8))
         offset_y  = phase_sign * amp * taper * math.sin(2.0 * math.pi * dist / wavelength)
         pts.append((p0[0] + dx * t, p0[1] + dy * t + offset_y))
     pts.append(p1)
