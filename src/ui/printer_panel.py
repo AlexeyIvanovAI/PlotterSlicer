@@ -1,7 +1,7 @@
 # @author Alexey Ivanov
 """Printer connection and live G-code streaming control panel."""
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QGroupBox,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.core.time_estimator import format_duration, format_mmss
 from src.hardware.port_detector import detect_serial_ports
 
 
@@ -96,10 +97,15 @@ class PrinterPanel(QWidget):
 
         self.status_label = QLabel("Status: Idle")
         ctrl_layout.addWidget(self.status_label)
+
+        self.est_label   = QLabel("Est. Time: --")
+        self.timer_label = QLabel("Elapsed: 00:00  |  Remaining: --:--")
+        ctrl_layout.addWidget(self.est_label)
+        ctrl_layout.addWidget(self.timer_label)
         root.addWidget(ctrl_box)
 
         # Log output
-        log_box = QGroupBox("Printer Log")
+        log_box    = QGroupBox("Printer Log")
         log_layout = QVBoxLayout(log_box)
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
@@ -107,7 +113,19 @@ class PrinterPanel(QWidget):
         log_layout.addWidget(self.log_view)
         root.addWidget(log_box, 1)
 
+        self._est_total_sec = 0.0
+        self._elapsed_sec   = 0
+        self._progress_frac = 0.0
+        self._active_state  = "idle"
+        self._clock         = QTimer(self)
+        self._clock.setInterval(1000)
+        self._clock.timeout.connect(self._on_tick)
+
         self.refresh_ports()
+
+    def set_estimated_time(self, total_sec: float) -> None:
+        self._est_total_sec = max(0.0, float(total_sec))
+        self.est_label.setText(f"Est. Time: {format_duration(self._est_total_sec)}")
 
     def refresh_ports(self) -> None:
         current = self.selected_port()
@@ -118,7 +136,6 @@ class PrinterPanel(QWidget):
         else:
             for info in ports:
                 self.port_combo.addItem(info.display_label(), info.device)
-            # Restore prior selection if still present
             for i in range(self.port_combo.count()):
                 if self.port_combo.itemData(i) == current:
                     self.port_combo.setCurrentIndex(i)
@@ -128,8 +145,7 @@ class PrinterPanel(QWidget):
         idx = self.port_combo.currentIndex()
         if idx >= 0 and self.port_combo.itemText(idx) == self.port_combo.currentText():
             data = self.port_combo.itemData(idx)
-            if data:
-                return str(data)
+            if data: return str(data)
         return self.port_combo.currentText().split(" - ", 1)[0].strip()
 
     def selected_baud(self) -> int:
@@ -141,14 +157,19 @@ class PrinterPanel(QWidget):
     def set_progress(self, current: int, total: int) -> None:
         if total <= 0:
             self.progress.setValue(0)
+            self._progress_frac = 0.0
             return
-        pct = int(round(100.0 * current / float(total)))
-        self.progress.setValue(max(0, min(100, pct)))
+        self._progress_frac = min(1.0, max(0.0, current / float(total)))
+        pct = int(round(100.0 * self._progress_frac))
+        self.progress.setValue(pct)
         self.status_label.setText(f"Streaming: {current} / {total} ({pct}%)")
+        self._refresh_timer_label()
 
     def set_state(self, state: str) -> None:
         running = state in ("running", "paused")
-        self._is_paused = state == "paused"
+        self._is_paused    = state == "paused"
+        self._active_state = state
+
         self.btn_start.setEnabled(not running)
         self.btn_pause.setEnabled(running)
         self.btn_pause.setText("Resume" if self._is_paused else "Pause")
@@ -158,13 +179,44 @@ class PrinterPanel(QWidget):
         self.baud_combo.setEnabled(not running)
         self.status_label.setText(f"Status: {state.capitalize()}")
 
+        if running and not self._clock.isActive():
+            self._clock.start()
+        elif not running and self._clock.isActive():
+            self._clock.stop()
+
+        if state == "finished":
+            actual_str = format_duration(self._elapsed_sec)
+            est_str    = format_duration(self._est_total_sec)
+            self.append_log(f"Plot finished in {actual_str} (Est. {est_str}).")
+            self.timer_label.setText(f"Actual: {actual_str}  (Est. {est_str})")
+
+    def _on_tick(self) -> None:
+        # Pause-aware: only advance elapsed seconds while actively streaming.
+        if self._active_state == "running":
+            self._elapsed_sec += 1
+            self._refresh_timer_label()
+
+    def _refresh_timer_label(self) -> None:
+        elapsed_str = format_mmss(self._elapsed_sec)
+        if self._progress_frac >= 0.05 and self._elapsed_sec > 2:
+            rem_sec = self._elapsed_sec * (1.0 - self._progress_frac) / self._progress_frac
+            rem_str = format_mmss(rem_sec)
+        elif self._est_total_sec > 0:
+            rem_str = format_mmss(max(0.0, self._est_total_sec - self._elapsed_sec))
+        else:
+            rem_str = "--:--"
+        self.timer_label.setText(f"Elapsed: {elapsed_str}  |  Remaining: ~{rem_str}")
+
     def _on_start(self) -> None:
         port = self.selected_port()
         baud = self.selected_baud()
         if not port:
             self.append_log("No serial port selected.")
             return
+        self._elapsed_sec   = 0
+        self._progress_frac = 0.0
         self.progress.setValue(0)
+        self._refresh_timer_label()
         self.start_requested.emit(port, baud)
 
     def _on_pause_resume(self) -> None:

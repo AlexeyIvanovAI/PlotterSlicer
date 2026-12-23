@@ -1,5 +1,5 @@
 # @author Alexey Ivanov
-"""Pass 2: Clean cel-shaded colour region extraction using CIELAB k-means clustering."""
+"""Stage B: Gradient-matched tonal & CIELAB colour shading region extraction."""
 
 from typing import List, Tuple
 
@@ -17,29 +17,36 @@ def _contour_to_points(cnt: np.ndarray, epsilon: float) -> List[Point2D]:
     return pts
 
 
-def _is_too_light(rgb: Tuple[int, int, int], threshold: int) -> bool:
+def _rgb_luminance(rgb: Tuple[int, int, int]) -> float:
     r, g, b = rgb
-    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
-    return lum >= float(threshold)
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+
+
+def _tone_spacing_scale(lum_01: float) -> float:
+    """Map tonal brightness to shading density (darker -> tighter, lighter -> wider)."""
+    if lum_01 < 0.30: return 0.65
+    if lum_01 < 0.58: return 1.00
+    return 1.55
 
 
 def _extract_holes(
-    contours, hier, parent_idx: int, min_area: float, eps: float, outlines: List[Polyline]
+    contours, hier, parent_idx: int, min_area: float, eps: float, outlines: List[Polyline], keep_outlines: bool
 ) -> List[List[Point2D]]:
     holes: List[List[Point2D]] = []
     child = hier[parent_idx][2]
     while child != -1:
-        if cv2.contourArea(contours[child]) >= min_area * 0.5:
-            hole_pts = _contour_to_points(contours[child], eps)
-            if len(hole_pts) >= 4:
-                holes.append(hole_pts)
-                outlines.append(Polyline(points=hole_pts, is_hatch=False, is_closed=True))
-        child = hier[child][0]
+        nxt_child = hier[child][0]
+        area      = cv2.contourArea(contours[child])
+        hole_pts  = _contour_to_points(contours[child], eps) if area >= min_area * 0.5 else []
+        child     = nxt_child
+        if len(hole_pts) < 4: continue
+        holes.append(hole_pts)
+        if keep_outlines: outlines.append(Polyline(points=hole_pts, is_closed=True))
     return holes
 
 
 def _mask_to_layer(
-    mask: np.ndarray, rgb: Tuple[int, int, int], settings: PlotterSettings
+    mask: np.ndarray, rgb: Tuple[int, int, int], settings: PlotterSettings, keep_outlines: bool
 ) -> ColourLayer | None:
     contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
     if not contours or hierarchy is None: return None
@@ -57,29 +64,35 @@ def _mask_to_layer(
         ext_pts = _contour_to_points(contours[idx], eps)
         if len(ext_pts) < 4: continue
 
-        outlines.append(Polyline(points=ext_pts, is_hatch=False, is_closed=True))
-        holes = _extract_holes(contours, hier, idx, min_area, eps, outlines)
+        if keep_outlines:
+            outlines.append(Polyline(points=ext_pts, is_closed=True))
+        holes = _extract_holes(contours, hier, idx, min_area, eps, outlines, keep_outlines)
         regions.append(FilledRegion(exterior=ext_pts, holes=holes))
 
-    if not outlines and not regions: return None
+    if not regions: return None
     r, g, b   = rgb
     hex_color = f"#{r:02X}{g:02X}{b:02X}"
+    lum_01    = _rgb_luminance(rgb)
     return ColourLayer(
-        name=f"Colour {hex_color}",
+        name=f"Tone {hex_color}",
         hex_color=hex_color,
         enabled=True,
         shading_enabled=True,
+        spacing_scale=_tone_spacing_scale(lum_01),
         outlines=outlines,
         regions=regions,
     )
 
 
-def extract_cel_color_layers(rgb: np.ndarray, settings: PlotterSettings) -> List[ColourLayer]:
+def extract_cel_color_layers(
+    rgb: np.ndarray, settings: PlotterSettings, keep_outlines: bool = False
+) -> List[ColourLayer]:
+    """Smooth gradients, quantize in CIELAB, and map tonal brightness to shading density."""
     bgr    = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
     smooth = max(1, min(10, int(settings.raster_smoothing)))
-    sp, sr = 6 + smooth * 2, 12 + smooth * 4
+    sp, sr = 8 + smooth * 2, 16 + smooth * 4
 
-    # Flatten gradients while keeping cel-shaded colour edges sharp.
+    # Flatten sky/concrete gradients into clean tonal zones before clustering.
     smoothed_bgr = cv2.pyrMeanShiftFiltering(bgr, sp=sp, sr=sr, maxLevel=1)
     lab          = cv2.cvtColor(smoothed_bgr, cv2.COLOR_BGR2LAB)
 
@@ -93,19 +106,20 @@ def extract_cel_color_layers(rgb: np.ndarray, settings: PlotterSettings) -> List
     labels_2d      = labels.reshape(rgb.shape[:2])
     centers_lab_u8 = np.clip(np.round(centers_lab), 0, 255).astype(np.uint8).reshape((1, k, 3))
     centers_rgb    = cv2.cvtColor(centers_lab_u8, cv2.COLOR_LAB2RGB).reshape((k, 3))
-    kernel         = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    kernel         = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    white_lim      = float(settings.raster_white_threshold) / 255.0
 
     layers: List[ColourLayer] = []
     for cluster_idx in range(k):
         rgb_t = (int(centers_rgb[cluster_idx][0]), int(centers_rgb[cluster_idx][1]), int(centers_rgb[cluster_idx][2]))
-        if settings.raster_ignore_white and _is_too_light(rgb_t, settings.raster_white_threshold):
+        if settings.raster_ignore_white and _rgb_luminance(rgb_t) >= white_lim:
             continue
 
         mask = (labels_2d == cluster_idx).astype(np.uint8) * 255
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
 
-        layer = _mask_to_layer(mask, rgb_t, settings)
+        layer = _mask_to_layer(mask, rgb_t, settings, keep_outlines=keep_outlines)
         if layer is not None:
             layers.append(layer)
 

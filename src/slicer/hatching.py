@@ -251,6 +251,7 @@ def generate_layer_hatches(
         mode = SHADING_CROSS
 
     inset_mm      = max(0.0, float(settings.shading_inset_mm))
+    spacing_mm    = max(0.25, float(settings.hatch_spacing_mm) * max(0.3, float(layer.spacing_scale)))
     angle_offsets = (0.0, 35.0, -35.0, 70.0)
     hatches: List[Polyline] = []
 
@@ -262,7 +263,7 @@ def generate_layer_hatches(
             hatches.extend(
                 _hatch_polygon(
                     poly,
-                    settings.hatch_spacing_mm,
+                    spacing_mm,
                     angle,
                     mode=mode,
                     amp_override=settings.squiggle_amp_mm,

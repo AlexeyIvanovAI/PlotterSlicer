@@ -56,15 +56,15 @@ class PlotterSettings:
     cross_hatch_dark_threshold: float = 0.45
 
     # Two-pass raster-to-vector tracing (PNG / JPEG)
-    vectorize_mode: str = VECTORIZE_LINE_AND_COLOR
-    line_art_sensitivity: int = 7
-    line_art_min_length_px: float = 12.0
-    raster_max_colors: int = 5
-    raster_smoothing: int = 5
-    raster_simplify_eps: float = 1.5
-    raster_min_area_px: float = 80.0
-    raster_ignore_white: bool = True
-    raster_white_threshold: int = 230
+    vectorize_mode:         str   = VECTORIZE_LINE_AND_COLOR
+    line_art_sensitivity:   int   = 7
+    line_art_min_length_px: float = 6.0
+    raster_max_colors:      int   = 5
+    raster_smoothing:       int   = 5
+    raster_simplify_eps:    float = 1.5
+    raster_min_area_px:     float = 80.0
+    raster_ignore_white:    bool  = True
+    raster_white_threshold: int   = 230
 
     # Path optimization
     optimize_paths: bool = True
@@ -78,11 +78,11 @@ class PlotterSettings:
 class Polyline:
     """Ordered 2D polyline in either source or bed-mm coordinates."""
 
-    points: List[Point2D]
-    is_hatch: bool = False
-    is_closed: bool = False
-    z_override: Optional[float] = None
-    feed_override: Optional[int] = None
+    points:        List[Point2D]
+    is_hatch:      bool            = False
+    is_closed:     bool            = False
+    z_override:    Optional[float] = None
+    feed_override: Optional[int]   = None
 
 
 @dataclass
@@ -98,13 +98,14 @@ class FilledRegion:
 class ColourLayer:
     """Group of drawable outlines, filled regions, and generated hatches for one pen colour."""
 
-    name: str
-    hex_color: str
-    enabled: bool = True
-    shading_enabled: bool = True
-    outlines: List[Polyline] = field(default_factory=list)
-    regions: List[FilledRegion] = field(default_factory=list)
-    hatches: List[Polyline] = field(default_factory=list)
+    name:            str
+    hex_color:       str
+    enabled:         bool            = True
+    shading_enabled: bool            = True
+    spacing_scale:   float           = 1.0
+    outlines:        List[Polyline]  = field(default_factory=list)
+    regions:         List[FilledRegion] = field(default_factory=list)
+    hatches:         List[Polyline]  = field(default_factory=list)
 
     def all_polylines(self) -> List[Polyline]:
         return list(self.outlines) + list(self.hatches)

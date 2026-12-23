@@ -44,7 +44,8 @@ def trace_raster_image(image_path: str, settings: PlotterSettings) -> List[Colou
     layers: List[ColourLayer] = []
 
     if mode in (VECTORIZE_LINE_AND_COLOR, VECTORIZE_COLOR_ONLY):
-        layers.extend(extract_cel_color_layers(rgb, settings))
+        keep_outlines = mode == VECTORIZE_COLOR_ONLY
+        layers.extend(extract_cel_color_layers(rgb, settings, keep_outlines=keep_outlines))
 
     # Line Art is appended LAST so crisp black outlines draw on top of colour fills.
     if mode in (VECTORIZE_LINE_AND_COLOR, VECTORIZE_LINE_ONLY):

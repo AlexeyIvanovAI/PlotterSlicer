@@ -93,6 +93,7 @@ def transform_layers_to_bed(
                 hex_color=layer.hex_color,
                 enabled=layer.enabled,
                 shading_enabled=layer.shading_enabled,
+                spacing_scale=layer.spacing_scale,
                 outlines=new_outlines,
                 regions=new_regions,
                 hatches=[],

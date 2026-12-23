@@ -19,8 +19,8 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.gcode import generate_gcode
-from src.core.optimizer import compute_path_stats
 from src.core.settings import ColourLayer, PlotJob, PlotterSettings
+from src.core.time_estimator import estimate_gcode_time, format_duration
 from src.hardware.streamer import GCodeStreamer
 from src.slicer.calibration import generate_calibration_job
 from src.slicer.pipeline import load_raw_layers, process_layers
@@ -230,18 +230,20 @@ class MainWindow(QMainWindow):
         job = self._active_job()
         if job is None:
             self.stats_label.setText("No file loaded.")
+            self.printer_panel.set_estimated_time(0.0)
             return
-        draw_mm, travel_mm, segs = compute_path_stats(job.layers)
+
+        gcode = generate_gcode(job, self.settings, include_skirt=not self._is_calibration_mode())
+        est   = estimate_gcode_time(gcode, self.settings)
+        self.printer_panel.set_estimated_time(est.total_sec)
+
         enabled_cnt = sum(1 for lyr in job.layers if lyr.enabled)
-        label = (
-            job.source_path
-            if job.source_path.startswith("calibration:")
-            else Path(job.source_path).name
-        )
+        label       = job.source_path if job.source_path.startswith("calibration:") else Path(job.source_path).name
         self.stats_label.setText(
             f"Job: {label}  |  "
+            f"Est. Time: {format_duration(est.total_sec)}  |  "
             f"Layers: {enabled_cnt}/{len(job.layers)}  |  "
-            f"Draw: {draw_mm:.1f} mm  |  Travel: {travel_mm:.1f} mm  |  Segments: {segs}"
+            f"Draw: {est.draw_mm:.1f} mm  |  Z-Lifts: {est.z_lifts}"
         )
 
     def export_gcode_dialog(self) -> None:
