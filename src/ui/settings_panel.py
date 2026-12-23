@@ -161,8 +161,9 @@ class SettingsPanel(QScrollArea):
                 self.vec_mode_combo.setCurrentIndex(i)
                 break
 
-        self.line_sens = self._slider(1, 15, self._settings.line_art_sensitivity)
-        self.line_min_len = self._dspin(2.0, 100.0, 2.0, 1, self._settings.line_art_min_length_px, emit=False)
+        self.line_sens      = self._slider(1, 15, self._settings.line_art_sensitivity)
+        self.line_tex_clean = self._slider(0, 10, self._settings.line_art_texture_cleanup)
+        self.line_min_len   = self._dspin(2.0, 100.0, 2.0, 1, self._settings.line_art_min_length_px, emit=False)
 
         self.raster_colors = self._slider(1, 12, self._settings.raster_max_colors)
         self.raster_smooth = self._slider(1, 10, self._settings.raster_smoothing)
@@ -177,6 +178,7 @@ class SettingsPanel(QScrollArea):
 
         form.addRow("Vectorize Mode:", self.vec_mode_combo)
         form.addRow("Line Sensitivity:", self.line_sens)
+        form.addRow("Texture Cleanup:", self.line_tex_clean)
         form.addRow("Min Line Len (px):", self.line_min_len)
         form.addRow("Max Colours:", self.raster_colors)
         form.addRow("Smoothing:", self.raster_smooth)
@@ -262,9 +264,10 @@ class SettingsPanel(QScrollArea):
         s.vary_angle_by_region = self.chk_vary_angle.isChecked()
         s.cross_hatch          = s.shading_mode == SHADING_CROSS
 
-        s.vectorize_mode = str(self.vec_mode_combo.currentData())
-        s.line_art_sensitivity = self.line_sens.value()
-        s.line_art_min_length_px = self.line_min_len.value()
+        s.vectorize_mode           = str(self.vec_mode_combo.currentData())
+        s.line_art_sensitivity     = self.line_sens.value()
+        s.line_art_texture_cleanup = self.line_tex_clean.value()
+        s.line_art_min_length_px   = self.line_min_len.value()
         s.raster_max_colors = self.raster_colors.value()
         s.raster_smoothing = self.raster_smooth.value()
         s.raster_min_area_px = self.raster_min_area.value()

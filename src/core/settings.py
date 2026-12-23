@@ -56,15 +56,16 @@ class PlotterSettings:
     cross_hatch_dark_threshold: float = 0.45
 
     # Two-pass raster-to-vector tracing (PNG / JPEG)
-    vectorize_mode:         str   = VECTORIZE_LINE_AND_COLOR
-    line_art_sensitivity:   int   = 7
-    line_art_min_length_px: float = 6.0
-    raster_max_colors:      int   = 5
-    raster_smoothing:       int   = 5
-    raster_simplify_eps:    float = 1.5
-    raster_min_area_px:     float = 80.0
-    raster_ignore_white:    bool  = True
-    raster_white_threshold: int   = 230
+    vectorize_mode:           str   = VECTORIZE_LINE_AND_COLOR
+    line_art_sensitivity:     int   = 7
+    line_art_texture_cleanup: int   = 4
+    line_art_min_length_px:   float = 6.0
+    raster_max_colors:        int   = 5
+    raster_smoothing:         int   = 5
+    raster_simplify_eps:      float = 1.5
+    raster_min_area_px:       float = 80.0
+    raster_ignore_white:      bool  = True
+    raster_white_threshold:   int   = 230
 
     # Path optimization
     optimize_paths: bool = True

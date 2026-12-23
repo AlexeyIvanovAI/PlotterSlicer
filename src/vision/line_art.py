@@ -1,5 +1,5 @@
 # @author Alexey Ivanov
-"""Stage A: High-res ink-dodge + Canny hysteresis line-art extractor with junction tracing."""
+"""Stage A: Texture-suppressed, spur-pruned, Chaikin-smoothed line-art extractor."""
 
 import math
 from typing import List, Tuple
@@ -75,10 +75,57 @@ def _next_unvisited(skel: np.ndarray, visited: np.ndarray, r: int, c: int) -> Li
     return out
 
 
+def _walk_spur(
+    skel: np.ndarray, deg: np.ndarray, sr: int, sc: int, max_len: int
+) -> List[Tuple[int, int]]:
+    """Walk from a deg==1 endpoint; return pixels to prune if it hits a junction within max_len."""
+    path: List[Tuple[int, int]] = [(sr, sc)]
+    seen = {(sr, sc)}
+    cr, cc = sr, sc
+    h, w   = skel.shape
+
+    for _ in range(max_len):
+        nxt = [
+            (cr + dy, cc + dx)
+            for dy, dx in _N8
+            if 0 <= cr + dy < h and 0 <= cc + dx < w
+            and skel[cr + dy, cc + dx]
+            and (cr + dy, cc + dx) not in seen
+        ]
+        if not nxt: return []
+        nr, nc = nxt[0]
+        if deg[nr, nc] >= 3:
+            return path
+        if deg[nr, nc] == 1:
+            return []  # isolated short feature (e.g. pupil/mouth), keep it
+        path.append((nr, nc))
+        seen.add((nr, nc))
+        cr, cc = nr, nc
+
+    return []
+
+
+def _prune_skeleton_spurs(skel: np.ndarray, max_spur_px: int) -> np.ndarray:
+    """Shave short dead-end whiskers attached to junctions without deleting standalone strokes."""
+    out = skel.copy()
+    for _ in range(2):
+        deg    = _compute_degree_map(out)
+        ys, xs = np.nonzero((out == 1) & (deg == 1))
+        if len(ys) == 0: break
+        pruned = False
+        for sr, sc in zip(ys.tolist(), xs.tolist()):
+            spur = _walk_spur(out, deg, sr, sc, max_spur_px)
+            if not spur: continue
+            for r, c in spur:
+                out[r, c] = 0
+            pruned = True
+        if not pruned: break
+    return out
+
+
 def _pick_straightest(
     candidates: List[Tuple[int, int]], pts_rc: List[Tuple[int, int]]
 ) -> Tuple[int, int]:
-    """Pick the neighbor with smallest direction change from recent stroke tangent."""
     if len(candidates) == 1 or len(pts_rc) < 2:
         return candidates[0]
 
@@ -86,26 +133,22 @@ def _pick_straightest(
     vr   = float(pts_rc[-1][0] - pts_rc[-1 - back][0])
     vc   = float(pts_rc[-1][1] - pts_rc[-1 - back][1])
     vlen = math.hypot(vr, vc)
-    if vlen < 1e-6:
-        return candidates[0]
+    if vlen < 1e-6: return candidates[0]
 
     cr, cc    = pts_rc[-1]
     best_cand = candidates[0]
     best_dot  = -2.0
     for nr, nc in candidates:
         dr, dc = float(nr - cr), float(nc - cc)
-        dlen   = math.hypot(dr, dc)
-        dot    = (vr * dr + vc * dc) / (vlen * dlen)
+        dot    = (vr * dr + vc * dc) / (vlen * math.hypot(dr, dc))
         if dot > best_dot:
-            best_dot  = dot
-            best_cand = (nr, nc)
+            best_dot, best_cand = dot, (nr, nc)
     return best_cand
 
 
 def _walk_branch(
     skel: np.ndarray, visited: np.ndarray, sr: int, sc: int, nr: int, nc: int
 ) -> List[Tuple[int, int]]:
-    """Walk continuously through junctions by following the straightest branch."""
     pts_rc: List[Tuple[int, int]] = [(sr, sc), (nr, nc)]
     visited[sr, sc] = True
     visited[nr, nc] = True
@@ -113,8 +156,7 @@ def _walk_branch(
 
     while True:
         nxt = _next_unvisited(skel, visited, cr, cc)
-        if not nxt:
-            break
+        if not nxt: break
         cr, cc = _pick_straightest(nxt, pts_rc)
         visited[cr, cc] = True
         pts_rc.append((cr, cc))
@@ -137,14 +179,11 @@ def _trace_raw_chains(skel: np.ndarray) -> List[List[Point2D]]:
                 chains.append([(float(c), float(r)) for r, c in pts_rc])
 
     for r, c in zip(ys.tolist(), xs.tolist()):
-        if deg[r, c] == 1:
-            trace_from(r, c)
+        if deg[r, c] == 1: trace_from(r, c)
     for r, c in zip(ys.tolist(), xs.tolist()):
-        if deg[r, c] >= 3 and not visited[r, c]:
-            trace_from(r, c)
+        if deg[r, c] >= 3 and not visited[r, c]: trace_from(r, c)
     for r, c in zip(ys.tolist(), xs.tolist()):
-        if not visited[r, c]:
-            trace_from(r, c)
+        if not visited[r, c]: trace_from(r, c)
 
     return chains
 
@@ -152,17 +191,14 @@ def _trace_raw_chains(skel: np.ndarray) -> List[List[Point2D]]:
 def _find_best_stitch(
     chains: List[List[Point2D]], src_idx: int, max_gap: float
 ) -> Tuple[int, bool, bool]:
-    """Find closest matching open endpoint within max_gap. Returns (dst_idx, rev_src, rev_dst)."""
     src       = chains[src_idx]
     best_idx  = -1
     best_dist = max_gap
-    best_rs   = False
-    best_rd   = False
+    best_rs   = best_rd = False
 
     for j in range(len(chains)):
-        if j == src_idx or not chains[j]:
-            continue
-        dst = chains[j]
+        if j == src_idx or not chains[j]: continue
+        dst   = chains[j]
         pairs = (
             (src[-1], dst[0],  False, False),
             (src[-1], dst[-1], False, True),
@@ -172,15 +208,12 @@ def _find_best_stitch(
         for p_a, p_b, rs, rd in pairs:
             d = math.hypot(p_a[0] - p_b[0], p_a[1] - p_b[1])
             if d < best_dist:
-                best_dist = d
-                best_idx  = j
-                best_rs, best_rd = rs, rd
+                best_dist, best_idx, best_rs, best_rd = d, j, rs, rd
 
     return best_idx, best_rs, best_rd
 
 
 def _stitch_chains(chains: List[List[Point2D]], max_gap: float) -> List[List[Point2D]]:
-    """Merge nearby polyline endpoints across small breaks before filtering dust."""
     pool = [list(c) for c in chains if len(c) >= 2]
     i    = 0
     while i < len(pool):
@@ -198,6 +231,25 @@ def _stitch_chains(chains: List[List[Point2D]], max_gap: float) -> List[List[Poi
     return [c for c in pool if len(c) >= 2]
 
 
+def _chaikin_smooth(pts: List[Point2D], is_closed: bool, iterations: int = 2) -> List[Point2D]:
+    """Smooth jagged pixel polylines via Chaikin corner cutting, pinning open endpoints."""
+    if len(pts) < 3 or iterations <= 0: return pts
+    cur = list(pts)
+    for _ in range(iterations):
+        if len(cur) < 3: break
+        nxt: List[Point2D] = [] if is_closed else [cur[0]]
+        limit = len(cur) if is_closed else len(cur) - 1
+        for i in range(limit):
+            p0 = cur[i]
+            p1 = cur[(i + 1) % len(cur)]
+            nxt.append((0.75 * p0[0] + 0.25 * p1[0], 0.75 * p0[1] + 0.25 * p1[1]))
+            nxt.append((0.25 * p0[0] + 0.75 * p1[0], 0.25 * p0[1] + 0.75 * p1[1]))
+        if not is_closed:
+            nxt.append(cur[-1])
+        cur = nxt
+    return cur
+
+
 def _simplify_and_rescale(
     chains: List[List[Point2D]], eps: float, min_len: float, inv_scale: float
 ) -> List[Polyline]:
@@ -211,7 +263,8 @@ def _simplify_and_rescale(
         scaled = [(float(p[0][0]) * inv_scale, float(p[0][1]) * inv_scale) for p in approx]
         if len(scaled) < 2: continue
         is_closed = math.hypot(scaled[0][0] - scaled[-1][0], scaled[0][1] - scaled[-1][1]) <= 2.0
-        out.append(Polyline(points=scaled, is_closed=is_closed))
+        smoothed  = _chaikin_smooth(scaled, is_closed=is_closed, iterations=2)
+        out.append(Polyline(points=smoothed, is_closed=is_closed))
     return out
 
 
@@ -225,22 +278,28 @@ def _drop_tiny_components(mask: np.ndarray, min_pixels: int = 10) -> np.ndarray:
 
 
 def extract_line_art(rgb: np.ndarray, settings: PlotterSettings) -> ColourLayer:
-    """Extract crisp continuous black ink strokes with 2x upscaling and gap stitching."""
+    """Extract texture-cleaned, spur-pruned, Chaikin-smoothed ink strokes."""
     h, w  = rgb.shape[:2]
     scale = 2.0 if max(h, w) < 1400 else 1.0
     work  = cv2.resize(rgb, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC) if scale > 1.0 else rgb
+
+    # 1. Edge-preserving texture suppression melts concrete grime & foliage noise.
+    tc = max(0, min(10, int(settings.line_art_texture_cleanup)))
+    if tc > 0:
+        sigma_s = float(15 + tc * 6)
+        sigma_r = 0.08 + tc * 0.025
+        work    = cv2.edgePreservingFilter(work, flags=cv2.RECURS_FILTER, sigma_s=sigma_s, sigma_r=sigma_r)
 
     gray     = cv2.cvtColor(work, cv2.COLOR_RGB2GRAY)
     filtered = cv2.bilateralFilter(gray, d=5, sigmaColor=20, sigmaSpace=20)
     sens     = max(1, min(15, int(settings.line_art_sensitivity)))
 
-    # 1. Ink-dodge dark-line mask (catches thin strokes on light skin/shirts).
+    # 2. Ink-dodge + Canny hysteresis edges.
     blur_bg  = cv2.GaussianBlur(filtered, (0, 0), 7.0 * scale)
     dodge    = cv2.divide(filtered, blur_bg, scale=255)
     dodge_th = min(249, 228 + int(sens * 1.4))
     ink_mask = (dodge < dodge_th).astype(np.uint8) * 255
 
-    # 2. Canny hysteresis edges (keeps continuous contours connected across weaker spots).
     med      = float(np.median(filtered))
     high_thr = max(35.0, min(180.0, (1.0 - (sens - 7) * 0.05) * 0.85 * med))
     canny    = cv2.Canny(filtered, 0.38 * high_thr, high_thr)
@@ -248,15 +307,17 @@ def extract_line_art(rgb: np.ndarray, settings: PlotterSettings) -> ColourLayer:
     combined = cv2.bitwise_or(ink_mask, canny)
     kernel   = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     bridged  = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, kernel)
-    cleaned  = _drop_tiny_components(bridged, min_pixels=int(6 * scale))
+    cleaned  = _drop_tiny_components(bridged, min_pixels=int(8 * scale))
 
+    # 3. Thin, prune junction whiskers, trace straightest paths, stitch & smooth.
     skel     = zhang_suen_thin(cleaned)
-    chains   = _trace_raw_chains(skel)
+    pruned   = _prune_skeleton_spurs(skel, max_spur_px=int(4 * scale))
+    chains   = _trace_raw_chains(pruned)
     stitched = _stitch_chains(chains, max_gap=4.5 * scale)
 
     polylines = _simplify_and_rescale(
         stitched,
-        eps=0.95,
+        eps=1.1,
         min_len=float(settings.line_art_min_length_px) * scale,
         inv_scale=1.0 / scale,
     )
