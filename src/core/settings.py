@@ -84,6 +84,9 @@ class PlotterSettings:
     photo_levels:            int   = 4
     photo_detail_lines:      bool  = True
     auto_bw_mode:            bool  = False
+    auto_luminance_density:  bool  = False
+    force_solid_blacks:      bool  = False
+    black_fill_cutoff:       int   = 55
     plot_region_numbers:     bool  = False
 
     # Raster-to-vector tracing parameters (PNG / JPEG)
@@ -165,6 +168,7 @@ class ColourLayer:
     spacing_mm:      Optional[float]    = None
     angle_deg:       Optional[float]    = None
     draw_outlines:   bool               = True
+    mean_luminance:  Optional[float]    = None
     outlines:        List[Polyline]     = field(default_factory=list)
     regions:         List[FilledRegion] = field(default_factory=list)
     hatches:         List[Polyline]     = field(default_factory=list)
@@ -181,6 +185,22 @@ class ColourLayer:
         g = int(hx[2:4], 16) / 255.0
         b = int(hx[4:6], 16) / 255.0
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    def effective_luminance(self) -> float:
+        """Return measured pixel luminance if available, else hex_color luminance."""
+        if self.mean_luminance is not None:
+            return max(0.0, min(1.0, float(self.mean_luminance)))
+        return self.luminance()
+
+    def darkness_tag(self) -> str:
+        """Human-readable darkness label for the Colour Layers UI list."""
+        lum = self.effective_luminance()
+        pct = int(round(lum * 100.0))
+        if lum < 0.22: return f"Black {pct}%"
+        if lum < 0.45: return f"Dark {pct}%"
+        if lum < 0.70: return f"Mid {pct}%"
+        if lum < 0.85: return f"Light {pct}%"
+        return f"White {pct}%"
 
 
 @dataclass

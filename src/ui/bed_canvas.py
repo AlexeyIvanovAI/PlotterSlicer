@@ -13,12 +13,13 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QPolygonF,
     QWheelEvent,
 )
-from PySide6.QtWidgets import QGraphicsScene, QGraphicsView
+from PySide6.QtWidgets import QGraphicsPolygonItem, QGraphicsScene, QGraphicsView
 from shapely.geometry import Point, Polygon
 
-from src.core.settings import PlotJob, PlotterSettings, Point2D
+from src.core.settings import ColourLayer, PlotJob, PlotterSettings, Point2D
 
 
 class BedCanvas(QGraphicsView):
@@ -340,6 +341,65 @@ class BedCanvas(QGraphicsView):
             if is_sel and not self._obj_locked.get(oid, False):
                 self._draw_corner_handles(rect, bh, "#E67E22")
 
+    def _prepare_fill_color(self, layer: ColourLayer, qcolor: QColor, auto_bw: bool) -> QColor:
+        """Compute semi-transparent Prepare-mode fill tint (colour or grayscale darkness)."""
+        is_bw = auto_bw or layer.hex_color.lower() == "#111111"
+        if is_bw:
+            lum = layer.effective_luminance()
+            if not layer.shading_enabled or lum >= 0.85:
+                return QColor(240, 240, 240, 25)
+            # Darker luminance -> darker, higher-opacity fill so blacks clearly read as black.
+            shade = int(round(max(12.0, min(215.0, lum * 220.0))))
+            alpha = int(round(165.0 - lum * 115.0))
+            return QColor(shade, shade, shade, max(45, min(175, alpha)))
+
+        fill = QColor(qcolor)
+        fill.setAlpha(115 if layer.shading_enabled else 35)
+        return fill
+
+    def _draw_prepare_regions(self, layer: ColourLayer, bh: float, qcolor: QColor, auto_bw: bool) -> None:
+        if not layer.regions:
+            return
+        brush  = QBrush(self._prepare_fill_color(layer, qcolor, auto_bw))
+        no_pen = QPen(Qt.NoPen)
+
+        for reg in layer.regions:
+            if len(reg.exterior) < 3: continue
+            if not reg.holes:
+                qpoly = QPolygonF([self._to_scene(px, py, bh) for px, py in reg.exterior])
+                item  = QGraphicsPolygonItem(qpoly)
+                item.setPen(no_pen)
+                item.setBrush(brush)
+                self._scene.addItem(item)
+                continue
+
+            path = QPainterPath()
+            path.setFillRule(Qt.OddEvenFill)
+            path.addPolygon(QPolygonF([self._to_scene(px, py, bh) for px, py in reg.exterior]))
+            for hole in reg.holes:
+                if len(hole) >= 3:
+                    path.addPolygon(QPolygonF([self._to_scene(px, py, bh) for px, py in hole]))
+            self._scene.addPath(path, no_pen, brush)
+
+    def _draw_layer_polylines(
+        self, layer: ColourLayer, bh: float, qcolor: QColor, travel_pen: QPen, prev_pt: Optional[QPointF]
+    ) -> Optional[QPointF]:
+        outline_pen = QPen(qcolor, 0.55, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        hatch_pen   = QPen(qcolor, 0.38, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        polys       = list(layer.outlines) + (list(layer.hatches) if self._show_hatches else [])
+
+        for poly in polys:
+            if len(poly.points) < 2: continue
+            first = self._to_scene(poly.points[0][0], poly.points[0][1], bh)
+            if self._show_travel and prev_pt is not None:
+                self._scene.addLine(prev_pt.x(), prev_pt.y(), first.x(), first.y(), travel_pen)
+            path = QPainterPath(first)
+            for px, py in poly.points[1:]:
+                path.lineTo(self._to_scene(px, py, bh))
+            self._scene.addPath(path, hatch_pen if poly.is_hatch else outline_pen)
+            prev_pt = self._to_scene(poly.points[-1][0], poly.points[-1][1], bh)
+        return prev_pt
+
     def render_job(
         self, job: Optional[PlotJob], settings: PlotterSettings, fit: bool = False
     ) -> None:
@@ -363,27 +423,22 @@ class BedCanvas(QGraphicsView):
             if fit: self.fit_bed(settings)
             return
 
+        # Pass 1 (Prepare mode): render semi-transparent filled regions underneath outlines.
+        if self._prepare_mode:
+            for layer in job.layers:
+                if not layer.enabled: continue
+                qcolor = QColor(layer.hex_color)
+                if not qcolor.isValid(): qcolor = QColor("#111111")
+                self._draw_prepare_regions(layer, bh, qcolor, settings.auto_bw_mode)
+
+        # Pass 2: render outlines and sliced hatch strokes on top.
         travel_pen = QPen(QColor(80, 175, 220, 120), 0.35, Qt.DashLine)
         prev_pt: Optional[QPointF] = None
-
         for layer in job.layers:
             if not layer.enabled: continue
             qcolor = QColor(layer.hex_color)
             if not qcolor.isValid(): qcolor = QColor("#111111")
-            outline_pen = QPen(qcolor, 0.55, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-            hatch_pen   = QPen(qcolor, 0.38, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-
-            polys = list(layer.outlines) + (list(layer.hatches) if self._show_hatches else [])
-            for poly in polys:
-                if len(poly.points) < 2: continue
-                first = self._to_scene(poly.points[0][0], poly.points[0][1], bh)
-                if self._show_travel and prev_pt is not None:
-                    self._scene.addLine(prev_pt.x(), prev_pt.y(), first.x(), first.y(), travel_pen)
-                path = QPainterPath(first)
-                for px, py in poly.points[1:]:
-                    path.lineTo(self._to_scene(px, py, bh))
-                self._scene.addPath(path, hatch_pen if poly.is_hatch else outline_pen)
-                prev_pt = self._to_scene(poly.points[-1][0], poly.points[-1][1], bh)
+            prev_pt = self._draw_layer_polylines(layer, bh, qcolor, travel_pen, prev_pt)
 
         if self._prepare_mode and not job.source_path.startswith("calibration:"):
             self._draw_object_boxes(bh)

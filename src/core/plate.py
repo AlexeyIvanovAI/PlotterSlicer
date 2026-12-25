@@ -179,6 +179,7 @@ def _merge_plate_layers(
                 spacing_mm=lyr.spacing_mm,
                 angle_deg=lyr.angle_deg,
                 draw_outlines=lyr.draw_outlines,
+                mean_luminance=lyr.mean_luminance,
             )
         dst = grouped[key]
         dst.outlines.extend(lyr.outlines)

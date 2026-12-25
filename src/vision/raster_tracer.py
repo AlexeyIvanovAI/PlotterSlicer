@@ -121,6 +121,7 @@ def trace_raster_image(
         bool(settings.pass_opencv_ink),
         bool(settings.pass_brightness_shadows),
         bool(settings.pass_photo_engraving),
+        bool(settings.force_solid_blacks),
         bool(settings.pass_color_regions or settings.pass_cbn_labels),
         bool(settings.pass_cbn_labels and settings.plot_region_numbers),
     ])
@@ -159,6 +160,15 @@ def trace_raster_image(
         pct = int(10 + done * step_span)
         _emit(progress_cb, pct, f"Tracing: Photo Engraving ({pct}%)")
         color_layers.extend(extract_photo_engraving_layers(rgb, settings))
+        done += 1
+
+    if settings.force_solid_blacks:
+        from src.vision.luminance import extract_deep_blacks_layer
+        pct = int(10 + done * step_span)
+        _emit(progress_cb, pct, f"Tracing: Deep Blacks ({pct}%)")
+        black_lyr = extract_deep_blacks_layer(rgb, settings)
+        if black_lyr is not None:
+            color_layers.append(black_lyr)
         done += 1
 
     if settings.pass_color_regions or settings.pass_cbn_labels:

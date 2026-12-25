@@ -287,14 +287,16 @@ class SettingsPanel(QWidget):
         box  = QGroupBox("Raster Vectorizer (Selected Object)")
         vbox = QVBoxLayout(box)
 
-        self.chk_remove_bg    = QCheckBox("Remove Background (Subject Only)")
-        self.chk_pass_neural  = QCheckBox("Neural Ink (ONNX)")
-        self.chk_pass_opencv  = QCheckBox("OpenCV Ink (Fine Details)")
-        self.chk_pass_shadows = QCheckBox("Brightness Cutoff (Bold Shadows)")
-        self.chk_pass_color   = QCheckBox("Colour Regions (Shading)")
-        self.chk_pass_cbn     = QCheckBox("Colour-by-Number Labels (1-X)")
-        self.chk_pass_photo   = QCheckBox("Photo Engraving (Cross-Hatch)")
-        self.chk_photo_detail = QCheckBox("Photo Detail Lines (XDoG)")
+        self.chk_remove_bg        = QCheckBox("Remove Background (Subject Only)")
+        self.chk_pass_neural      = QCheckBox("Neural Ink (ONNX)")
+        self.chk_pass_opencv      = QCheckBox("OpenCV Ink (Fine Details)")
+        self.chk_pass_shadows     = QCheckBox("Brightness Cutoff (Bold Shadows)")
+        self.chk_pass_color       = QCheckBox("Colour Regions (Shading)")
+        self.chk_pass_cbn         = QCheckBox("Colour-by-Number Labels (1-X)")
+        self.chk_pass_photo       = QCheckBox("Photo Engraving (Cross-Hatch)")
+        self.chk_photo_detail     = QCheckBox("Photo Detail Lines (XDoG)")
+        self.chk_auto_lum_density = QCheckBox("Auto Luminance Density")
+        self.chk_force_blacks     = QCheckBox("Force Solid Blacks")
 
         self.chk_remove_bg.setChecked(self._settings.remove_background)
         self.chk_pass_neural.setChecked(self._settings.pass_neural_ink)
@@ -304,11 +306,15 @@ class SettingsPanel(QWidget):
         self.chk_pass_cbn.setChecked(self._settings.pass_cbn_labels)
         self.chk_pass_photo.setChecked(self._settings.pass_photo_engraving)
         self.chk_photo_detail.setChecked(self._settings.photo_detail_lines)
+        self.chk_auto_lum_density.setChecked(self._settings.auto_luminance_density)
+        self.chk_force_blacks.setChecked(self._settings.force_solid_blacks)
+        self.chk_pass_photo.toggled.connect(self._on_photo_or_bw_toggled)
 
         for chk in (
             self.chk_remove_bg, self.chk_pass_neural, self.chk_pass_opencv,
             self.chk_pass_shadows, self.chk_pass_color, self.chk_pass_cbn,
             self.chk_pass_photo, self.chk_photo_detail,
+            self.chk_auto_lum_density, self.chk_force_blacks,
         ):
             vbox.addWidget(chk)
 
@@ -319,6 +325,7 @@ class SettingsPanel(QWidget):
         form = QFormLayout()
         self.bg_cutoff       = self._dspin(0.05, 0.95, 0.05, 2, self._settings.bg_subject_cutoff, emit=False)
         self.photo_levels    = self._ispin(2, 6, self._settings.photo_levels, emit=False)
+        self.black_cutoff    = self._slider(15, 110, self._settings.black_fill_cutoff)
         self.line_sens       = self._slider(1, 15, self._settings.line_art_sensitivity)
         self.line_tex_clean  = self._slider(0, 10, self._settings.line_art_texture_cleanup)
         self.potrace_turd    = self._ispin(0, 250, self._settings.potrace_turdsize, step=5, emit=False)
@@ -338,6 +345,7 @@ class SettingsPanel(QWidget):
 
         form.addRow("Subject Cutoff:", self.bg_cutoff)
         form.addRow("Photo Levels:", self.photo_levels)
+        form.addRow("Deep Black Cutoff:", self.black_cutoff)
         form.addRow("Threshold / Sens:", self.line_sens)
         form.addRow("Texture Cleanup:", self.line_tex_clean)
         form.addRow("Speckle (turdsize):", self.potrace_turd)
@@ -404,6 +412,7 @@ class SettingsPanel(QWidget):
 
         self.chk_auto_bw = QCheckBox("Auto Black & White (Single Pen)")
         self.chk_auto_bw.setChecked(self._settings.auto_bw_mode)
+        self.chk_auto_bw.toggled.connect(self._on_photo_or_bw_toggled)
         self.chk_auto_bw.toggled.connect(self.auto_bw_toggled.emit)
         vbox.addWidget(self.chk_auto_bw)
 
@@ -549,6 +558,9 @@ class SettingsPanel(QWidget):
         s.bg_subject_cutoff        = self.bg_cutoff.value()
         s.photo_levels             = self.photo_levels.value()
         s.photo_detail_lines       = self.chk_photo_detail.isChecked()
+        s.auto_luminance_density   = self.chk_auto_lum_density.isChecked()
+        s.force_solid_blacks       = self.chk_force_blacks.isChecked()
+        s.black_fill_cutoff        = self.black_cutoff.value()
         s.potrace_turdsize         = self.potrace_turd.value()
         s.potrace_alphamax         = self.potrace_alpha.value()
         s.line_art_sensitivity     = self.line_sens.value()
@@ -651,7 +663,8 @@ class SettingsPanel(QWidget):
                 prefix = f"#{color_num} "
             count     = len(layer.outlines) + len(layer.regions)
             shade_tag = "shaded" if (layer.shading_enabled and layer.regions) else "outline"
-            item      = QListWidgetItem(_swatch_icon(layer.hex_color), f"{prefix}{layer.name} [{shade_tag}] ({count})")
+            lum_tag   = layer.darkness_tag()
+            item      = QListWidgetItem(_swatch_icon(layer.hex_color), f"{prefix}{layer.name} [{lum_tag} | {shade_tag}] ({count})")
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
             item.setCheckState(Qt.Checked if layer.enabled else Qt.Unchecked)
             item.setData(Qt.UserRole, idx)
@@ -792,10 +805,18 @@ class SettingsPanel(QWidget):
         self.sync_to_settings()
         self.save_pen_settings_requested.emit()
 
+    def _on_photo_or_bw_toggled(self, checked: bool) -> None:
+        if checked:
+            self.chk_auto_lum_density.setChecked(True)
+            self.chk_force_blacks.setChecked(True)
+        self.sync_to_settings()
+
     def _apply_photo_portrait_preset(self) -> None:
         self.chk_remove_bg.setChecked(True)
         self.chk_pass_photo.setChecked(True)
         self.chk_photo_detail.setChecked(True)
+        self.chk_auto_lum_density.setChecked(True)
+        self.chk_force_blacks.setChecked(True)
         self.chk_pass_neural.setChecked(False)
         self.chk_pass_opencv.setChecked(False)
         self.chk_pass_shadows.setChecked(False)

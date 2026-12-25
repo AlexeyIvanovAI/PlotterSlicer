@@ -78,6 +78,13 @@ def _build_bw_bitmap(rgb: np.ndarray, settings: PlotterSettings) -> tuple[np.nda
     if raw_ink is None:
         raw_ink = _build_opencv_ink(rgb, settings, scale)
 
+    # In photo / B&W mode, keep feature lines from scribbling over pure white fur (lum > 0.80).
+    if settings.pass_photo_engraving or settings.auto_bw_mode:
+        raw_gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+        if scale > 1.0:
+            raw_gray = cv2.resize(raw_gray, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC)
+        raw_ink[raw_gray > 204] = 0
+
     # Kill 1-2px dirt dots before Potrace runs.
     k2      = np.ones((2, 2), np.uint8)
     cleaned = cv2.morphologyEx(raw_ink, cv2.MORPH_OPEN, k2)
@@ -148,6 +155,7 @@ def extract_potrace_line_art_and_mask(
         hex_color="#111111",
         enabled=True,
         shading_enabled=False,
+        mean_luminance=0.08,
         outlines=outlines,
         regions=[],
     )

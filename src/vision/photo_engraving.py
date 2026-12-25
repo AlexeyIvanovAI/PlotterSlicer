@@ -93,22 +93,27 @@ def _band_mask_to_regions(
     return out, rid
 
 
-def _extract_xdog_detail_layer(gray: np.ndarray, settings: PlotterSettings) -> Optional[ColourLayer]:
-    """Run high-threshold XDoG -> Potrace for crisp facial landmarks without fur noise."""
+def _extract_xdog_detail_layer(
+    gray: np.ndarray, raw_gray: np.ndarray, settings: PlotterSettings
+) -> Optional[ColourLayer]:
+    """Run high-threshold XDoG -> Potrace for crisp landmarks, clamped off white fur (lum > 0.80)."""
     if not is_potrace_available():
         return None
 
-    h, w  = gray.shape[:2]
-    scale = 2.0 if max(h, w) < 1400 else 1.0
-    work  = cv2.resize(gray, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC) if scale > 1.0 else gray
-    gf    = work.astype(np.float32) / 255.0
+    h, w     = gray.shape[:2]
+    scale    = 2.0 if max(h, w) < 1400 else 1.0
+    size     = (int(w * scale), int(h * scale))
+    work     = cv2.resize(gray, size, interpolation=cv2.INTER_CUBIC) if scale > 1.0 else gray
+    raw_work = cv2.resize(raw_gray, size, interpolation=cv2.INTER_CUBIC) if scale > 1.0 else raw_gray
+    gf       = work.astype(np.float32) / 255.0
 
     g1   = cv2.GaussianBlur(gf, (0, 0), 1.0 * scale)
     g2   = cv2.GaussianBlur(gf, (0, 0), 2.4 * scale)
     dog  = g1 - 0.97 * g2
     sens = max(1, min(15, int(settings.line_art_sensitivity)))
     thr  = max(0.015, 0.060 - sens * 0.0025)
-    mask = ((dog < -thr) & (work < 185)).astype(np.uint8) * 255
+    # Clamp off pure white fur/highlights (raw_work > 204 => lum > 0.80).
+    mask = ((dog < -thr) & (raw_work < 204)).astype(np.uint8) * 255
 
     k2   = np.ones((2, 2), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k2)
@@ -147,6 +152,7 @@ def _extract_xdog_detail_layer(gray: np.ndarray, settings: PlotterSettings) -> O
         enabled=True,
         shading_enabled=False,
         draw_outlines=True,
+        mean_luminance=0.08,
         outlines=outlines,
     )
 
@@ -155,10 +161,13 @@ def extract_photo_engraving_layers(
     rgb: np.ndarray, settings: PlotterSettings
 ) -> List[ColourLayer]:
     """Extract cumulative multi-angle cross-hatch bands + optional XDoG detail lines."""
+    from src.vision.luminance import apply_luminance_density, measure_mask_luminance
+
+    raw_gray  = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     gray      = _preprocess_photo_gray(rgb)
     n_levels  = max(2, min(6, int(settings.photo_levels)))
-    white_cap = min(225, max(120, int(settings.raster_white_threshold) - 20))
-    dark_min  = 48
+    white_cap = min(216, max(120, int(settings.raster_white_threshold) - 20))
+    dark_min  = 52
     cutoffs   = np.linspace(float(white_cap), float(dark_min), n_levels)
 
     kernel   = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
@@ -178,23 +187,32 @@ def extract_photo_engraving_layers(
         if not regions:
             continue
 
+        # Measure true pixel luminance on this band's own tonal slice.
+        if idx + 1 < n_levels:
+            slice_mask = ((gray < thr) & (gray >= float(cutoffs[idx + 1]))).astype(np.uint8) * 255
+        else:
+            slice_mask = mask
+        mean_lum = measure_mask_luminance(raw_gray, slice_mask if int(slice_mask.sum()) > 0 else mask)
+
         label, sp_mm, ang_deg = _LEVEL_PRESETS[idx]
-        layers.append(
-            ColourLayer(
-                name=f"Engrave L{idx + 1}: {label}",
-                hex_color="#111111",
-                enabled=True,
-                shading_enabled=True,
-                shading_mode=SHADING_SERPENTINE,
-                spacing_mm=sp_mm,
-                angle_deg=ang_deg,
-                draw_outlines=False,
-                regions=regions,
-            )
+        lyr = ColourLayer(
+            name=f"Engrave L{idx + 1}: {label}",
+            hex_color="#111111",
+            enabled=True,
+            shading_enabled=True,
+            shading_mode=SHADING_SERPENTINE,
+            spacing_mm=sp_mm,
+            angle_deg=ang_deg,
+            draw_outlines=False,
+            mean_luminance=mean_lum,
+            regions=regions,
         )
+        if settings.auto_luminance_density:
+            apply_luminance_density(lyr)
+        layers.append(lyr)
 
     if settings.photo_detail_lines:
-        detail = _extract_xdog_detail_layer(gray, settings)
+        detail = _extract_xdog_detail_layer(gray, raw_gray, settings)
         if detail is not None:
             layers.append(detail)
 
