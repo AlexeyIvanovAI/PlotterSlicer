@@ -50,11 +50,14 @@ def _swatch_icon(hex_color: str) -> QIcon:
 class SettingsPanel(QScrollArea):
     """Scrollable sidebar containing plotter settings and colour layer controls."""
 
-    settings_changed    = Signal()
-    retrace_requested   = Signal()
-    layers_changed      = Signal()
-    cbn_palette_changed = Signal()
-    cbn_merge_requested = Signal(int)
+    settings_changed         = Signal()
+    retrace_requested        = Signal()
+    layers_changed           = Signal()
+    cbn_palette_changed      = Signal()
+    cbn_merge_requested      = Signal(int)
+    cbn_color_edit_requested = Signal(int)
+    cbn_add_color_requested  = Signal()
+    layer_color_edit_requested = Signal(int)
 
     def __init__(self, settings: PlotterSettings, parent=None):
         super().__init__(parent)
@@ -239,11 +242,17 @@ class SettingsPanel(QScrollArea):
         self.cbn_palette_list = QListWidget()
         self.cbn_palette_list.setMaximumHeight(130)
         self.cbn_palette_list.itemChanged.connect(self._on_cbn_item_changed)
+        self.cbn_palette_list.itemDoubleClicked.connect(self._on_cbn_item_double_clicked)
         vbox.addWidget(self.cbn_palette_list)
 
-        btn_merge = QPushButton("Merge Selected Colour...")
+        cbn_btns = QHBoxLayout()
+        btn_add  = QPushButton("+ Add Colour")
+        btn_add.clicked.connect(self.cbn_add_color_requested.emit)
+        btn_merge = QPushButton("Merge Selected...")
         btn_merge.clicked.connect(self._on_cbn_merge_clicked)
-        vbox.addWidget(btn_merge)
+        cbn_btns.addWidget(btn_add)
+        cbn_btns.addWidget(btn_merge)
+        vbox.addLayout(cbn_btns)
 
         self.cbn_box.setVisible(self._settings.vectorize_mode == VECTORIZE_CBN)
         return self.cbn_box
@@ -255,6 +264,7 @@ class SettingsPanel(QScrollArea):
         self.layer_list = QListWidget()
         self.layer_list.setMaximumHeight(165)
         self.layer_list.itemChanged.connect(self._on_layer_item_changed)
+        self.layer_list.itemDoubleClicked.connect(self._on_layer_item_double_clicked)
         vbox.addWidget(self.layer_list)
 
         row = QHBoxLayout()
@@ -375,10 +385,24 @@ class SettingsPanel(QScrollArea):
         if not self._updating_layers:
             self.cbn_palette_changed.emit()
 
+    def _on_cbn_item_double_clicked(self, item: QListWidgetItem) -> None:
+        self.cbn_color_edit_requested.emit(int(item.data(Qt.UserRole)))
+
+    def _on_layer_item_double_clicked(self, item: QListWidgetItem) -> None:
+        self.layer_color_edit_requested.emit(int(item.data(Qt.UserRole)))
+
     def _on_cbn_merge_clicked(self) -> None:
         item = self.cbn_palette_list.currentItem()
         if item is not None:
             self.cbn_merge_requested.emit(int(item.data(Qt.UserRole)))
+
+    def set_boundary_size(self, bw: float, bh: float) -> None:
+        self.print_w.blockSignals(True)
+        self.print_h.blockSignals(True)
+        self.print_w.setValue(bw)
+        self.print_h.setValue(bh)
+        self.print_w.blockSignals(False)
+        self.print_h.blockSignals(False)
 
     def set_z_draw(self, z_val: float) -> None:
         self.z_draw.blockSignals(True)

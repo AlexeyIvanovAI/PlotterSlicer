@@ -4,7 +4,12 @@
 from pathlib import Path
 from typing import List, Tuple
 
-from src.core.optimizer import optimize_polylines, transform_layers_to_bed
+from src.core.optimizer import (
+    clip_layers_to_boundary,
+    compute_bounds,
+    optimize_polylines,
+    transform_layers_to_bed,
+)
 from src.core.settings import ColourLayer, PlotJob, PlotterSettings
 from src.slicer.hatching import generate_layer_hatches
 from src.slicer.svg_parser import parse_svg
@@ -24,20 +29,37 @@ def load_raw_layers(file_path: str, settings: PlotterSettings) -> List[ColourLay
     raise ValueError(f"Unsupported file format: {ext}")
 
 
-def process_layers(
+def prepare_layers(
     source_path: str, raw_layers: List[ColourLayer], settings: PlotterSettings
 ) -> PlotJob:
-    """Scale raw layers to bed, generate hatches, and optimize toolpaths."""
+    """Fast Prepare preview: scale raw layers to bed without clipping, hatching, or TSP."""
     bed_layers, bed_bounds = transform_layers_to_bed(raw_layers, settings)
-    single_layer = len(bed_layers) == 1
+    return PlotJob(source_path=source_path, layers=bed_layers, bed_bounds=bed_bounds)
 
+
+def process_layers(
+    source_path: str,
+    raw_layers: List[ColourLayer],
+    settings: PlotterSettings,
+    clip_to_boundary: bool = True,
+) -> PlotJob:
+    """Scale raw layers to bed, clip to boundary, generate hatches, and optimize toolpaths."""
+    bed_layers, _ = transform_layers_to_bed(raw_layers, settings)
+    if clip_to_boundary:
+        bed_layers = clip_layers_to_boundary(bed_layers, settings)
+
+    single_layer = len(bed_layers) == 1
     for layer in bed_layers:
         layer.hatches = generate_layer_hatches(layer, settings, single_layer=single_layer)
         if settings.optimize_paths:
             layer.outlines = optimize_polylines(layer.outlines, start=settings.bed_center)
-            layer.hatches = optimize_polylines(layer.hatches, start=settings.bed_center)
+            layer.hatches  = optimize_polylines(layer.hatches, start=settings.bed_center)
 
-    return PlotJob(source_path=source_path, layers=bed_layers, bed_bounds=bed_bounds)
+    return PlotJob(
+        source_path=source_path,
+        layers=bed_layers,
+        bed_bounds=compute_bounds(bed_layers),
+    )
 
 
 def slice_file(file_path: str, settings: PlotterSettings) -> Tuple[List[ColourLayer], PlotJob]:

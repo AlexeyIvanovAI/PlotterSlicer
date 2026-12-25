@@ -8,7 +8,7 @@ from typing import Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
-from src.core.optimizer import compute_bounds
+from src.core.optimizer import clip_layers_to_boundary, compute_bounds, optimize_polylines
 from src.core.settings import (
     CBN_MODE_COLOURING_PAGE,
     ColourLayer,
@@ -240,16 +240,18 @@ def _effective_color_idx(doc: CbnDocument, raw_idx: int) -> int:
 def _map_to_bed(doc: CbnDocument, settings: PlotterSettings):
     src_w   = max(doc.width, 1.0)
     src_h   = max(doc.height, 1.0)
-    avail_h = settings.print_height_mm - (14.0 if settings.cbn_include_legend else 0.0)
-    scale   = min(settings.print_width_mm / src_w, max(20.0, avail_h) / src_h)
+    _bx, _by, bw, bh = settings.boundary_rect()
+    avail_h = bh - (14.0 if settings.cbn_include_legend else 0.0)
+    scale   = settings.art_scale_override if settings.art_scale_override is not None else min(bw / src_w, max(20.0, avail_h) / src_h)
 
-    cx, cy  = settings.bed_center
-    cy_off  = cy + (7.0 if settings.cbn_include_legend else 0.0)
-    src_cx  = src_w / 2.0
-    src_cy  = src_h / 2.0
+    bcx, bcy = settings.boundary_center()
+    art_cx   = settings.art_center_x_mm if settings.art_center_x_mm is not None else bcx
+    art_cy   = settings.art_center_y_mm if settings.art_center_y_mm is not None else (bcy + (7.0 if settings.cbn_include_legend else 0.0))
+    src_cx   = src_w / 2.0
+    src_cy   = src_h / 2.0
 
     def pt(p: Point2D) -> Point2D:
-        return (cx + (p[0] - src_cx) * scale, cy_off - (p[1] - src_cy) * scale)
+        return (art_cx + (p[0] - src_cx) * scale, art_cy - (p[1] - src_cy) * scale)
 
     return pt, scale
 
@@ -258,9 +260,10 @@ def _build_legend_polylines(doc: CbnDocument, settings: PlotterSettings) -> List
     active = [p for p in doc.palette if p.enabled and p.merged_into is None]
     if not active: return []
 
-    cx, _  = settings.bed_center
-    y_bot  = (settings.bed_height_mm - settings.print_height_mm) / 2.0 + 4.0
-    step_x = min(18.0, settings.print_width_mm / max(1, len(active)))
+    bx, by, bw, _bh = settings.boundary_rect()
+    cx     = bx + bw / 2.0
+    y_bot  = by + 4.0
+    step_x = min(18.0, bw / max(1, len(active)))
     start_x = cx - (len(active) - 1) * step_x / 2.0
 
     out: List[Polyline] = []
@@ -271,25 +274,42 @@ def _build_legend_polylines(doc: CbnDocument, settings: PlotterSettings) -> List
     return out
 
 
-def build_cbn_job(doc: CbnDocument, settings: PlotterSettings) -> Tuple[PlotJob, List[Tuple[int, int, List[Point2D]]]]:
-    """Build a PlotJob from a CbnDocument plus hit-test polygons [(region_id, color_idx, bed_pts)]."""
+def _finalize_cbn_layers(
+    layers: List[ColourLayer], settings: PlotterSettings, slice_mode: bool, shade_regions: bool
+) -> List[ColourLayer]:
+    if not slice_mode:
+        return layers
+    layers = clip_layers_to_boundary(layers, settings)
+    for lyr in layers:
+        if shade_regions:
+            lyr.hatches = generate_layer_hatches(lyr, settings)
+        if settings.optimize_paths:
+            lyr.outlines = optimize_polylines(lyr.outlines, start=settings.bed_center)
+            lyr.hatches  = optimize_polylines(lyr.hatches, start=settings.bed_center)
+    return layers
+
+
+def build_cbn_job(
+    doc: CbnDocument, settings: PlotterSettings, slice_mode: bool = True
+) -> Tuple[PlotJob, List[Tuple[int, List[Point2D], List[List[Point2D]]]]]:
+    """Build a PlotJob from a CbnDocument plus hit-test polygons [(region_id, bed_ext, bed_holes)]."""
     map_pt, scale = _map_to_bed(doc, settings)
-    hit_polys: List[Tuple[int, int, List[Point2D]]] = []
+    hit_polys: List[Tuple[int, List[Point2D], List[List[Point2D]]]] = []
 
     if settings.cbn_plot_mode == CBN_MODE_COLOURING_PAGE:
-        outlines: List[Polyline]          = []
-        digits:   List[Polyline]          = []
-        annots:   List[Tuple[float, float, str]] = []
+        outlines: List[Polyline] = []
+        digits:   List[Polyline] = []
 
         for reg in doc.regions:
-            eff_idx  = _effective_color_idx(doc, reg.color_idx)
-            bed_ext  = [map_pt(p) for p in reg.exterior]
-            hit_polys.append((reg.region_id, eff_idx, bed_ext))
+            eff_idx   = _effective_color_idx(doc, reg.color_idx)
+            bed_ext   = [map_pt(p) for p in reg.exterior]
+            bed_holes = [[map_pt(p) for p in h] for h in reg.holes]
+            hit_polys.append((reg.region_id, bed_ext, bed_holes))
             outlines.append(Polyline(points=bed_ext, is_closed=True))
-            for h in reg.holes:
-                outlines.append(Polyline(points=[map_pt(p) for p in h], is_closed=True))
+            for h_pts in bed_holes:
+                outlines.append(Polyline(points=h_pts, is_closed=True))
             if eff_idx > 0 and reg.radius * scale >= 1.6:
-                bx, by = map_pt(reg.center)
+                bx, by  = map_pt(reg.center)
                 digit_h = max(2.2, min(6.5, reg.radius * scale * 0.85))
                 digits.extend(render_number_strokes(eff_idx, bx, by, digit_h))
 
@@ -302,8 +322,8 @@ def build_cbn_job(doc: CbnDocument, settings: PlotterSettings) -> Tuple[PlotJob,
 
         outline_lyr = ColourLayer(name="CBN Outlines", hex_color="#111111", shading_enabled=False, outlines=outlines)
         digit_lyr   = ColourLayer(name="CBN Numbers (1-X)", hex_color="#2D5A9E", shading_enabled=False, outlines=digits)
-        layers      = [outline_lyr, digit_lyr]
-        return PlotJob(source_path=doc.source_path, layers=layers, bed_bounds=compute_bounds(layers), annotations=annots), hit_polys
+        layers      = _finalize_cbn_layers([outline_lyr, digit_lyr], settings, slice_mode, shade_regions=False)
+        return PlotJob(source_path=doc.source_path, layers=layers, bed_bounds=compute_bounds(layers)), hit_polys
 
     # Multi-Pen Plot Mode: group regions into numbered ColourLayers and shade each.
     layer_map: Dict[int, ColourLayer] = {}
@@ -317,21 +337,19 @@ def build_cbn_job(doc: CbnDocument, settings: PlotterSettings) -> Tuple[PlotJob,
             )
 
     for reg in doc.regions:
-        eff_idx = _effective_color_idx(doc, reg.color_idx)
-        bed_ext = [map_pt(p) for p in reg.exterior]
-        hit_polys.append((reg.region_id, eff_idx, bed_ext))
+        eff_idx   = _effective_color_idx(doc, reg.color_idx)
+        bed_ext   = [map_pt(p) for p in reg.exterior]
+        bed_holes = [[map_pt(p) for p in h] for h in reg.holes]
+        hit_polys.append((reg.region_id, bed_ext, bed_holes))
         if eff_idx <= 0 or eff_idx not in layer_map:
             continue
-        bed_holes = [[map_pt(p) for p in h] for h in reg.holes]
         layer_map[eff_idx].outlines.append(Polyline(points=bed_ext, is_closed=True))
         layer_map[eff_idx].regions.append(FilledRegion(exterior=bed_ext, holes=bed_holes))
 
     layers = list(layer_map.values())
-    for lyr in layers:
-        lyr.hatches = generate_layer_hatches(lyr, settings)
-
     if doc.line_art is not None:
         la_outlines = [Polyline(points=[map_pt(p) for p in p.points], is_closed=p.is_closed) for p in doc.line_art.outlines]
         layers.append(ColourLayer(name="Line Art (Black)", hex_color="#111111", shading_enabled=False, outlines=la_outlines))
 
+    layers = _finalize_cbn_layers(layers, settings, slice_mode, shade_regions=True)
     return PlotJob(source_path=doc.source_path, layers=layers, bed_bounds=compute_bounds(layers)), hit_polys

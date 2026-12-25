@@ -1,6 +1,7 @@
 # @author Alexey Ivanov
-"""Interactive 2D bed preview canvas with grid, colour layers, hatches, travel moves, zoom/pan."""
+"""Interactive 2D bed preview canvas with draggable/resizable artwork, boundary, and CBN hit-testing."""
 
+import math
 from typing import List, Optional, Tuple
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
@@ -12,9 +13,12 @@ from src.core.settings import PlotJob, PlotterSettings, Point2D
 
 
 class BedCanvas(QGraphicsView):
-    """Zoomable, pannable 2D preview of the plotter bed and sliced paths."""
+    """Zoomable, pannable 2D bed canvas supporting Prepare layout editing and Sliced preview."""
 
-    region_clicked = Signal(int)
+    region_clicked   = Signal(int)
+    artwork_moved    = Signal(float, float)
+    artwork_scaled   = Signal(float, float, float)
+    boundary_changed = Signal(float, float, float, float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -26,41 +30,177 @@ class BedCanvas(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
         self.setBackgroundBrush(QBrush(QColor("#1B1E24")))
 
-        self._show_travel   = False
-        self._show_hatches  = True
+        self._show_travel    = False
+        self._show_hatches   = True
+        self._prepare_mode   = True
         self._last_job:      Optional[PlotJob]         = None
         self._last_settings: Optional[PlotterSettings] = None
-        self._cbn_hits:      List[Tuple[int, int, Polygon]] = []
-        self._press_pos:     Optional[QPoint]          = None
+        self._cbn_hits:      List[Tuple[int, Polygon]] = []
 
-    def set_cbn_hit_polys(self, hit_polys: List[Tuple[int, int, List[Point2D]]]) -> None:
-        self._cbn_hits = [
-            (rid, cidx, Polygon(pts))
-            for rid, cidx, pts in hit_polys
-            if len(pts) >= 3
-        ]
+        self._press_pos:      Optional[QPoint]                 = None
+        self._drag_mode:      Optional[str]                    = None
+        self._drag_moved:     bool                             = False
+        self._drag_start_bed: Point2D                          = (0.0, 0.0)
+        self._drag_anchor:    Point2D                          = (0.0, 0.0)
+        self._orig_art_rect:  Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+        self._orig_bnd_rect:  Tuple[float, float, float, float] = (25.0, 25.0, 150.0, 150.0)
+
+    def set_prepare_mode(self, prepare: bool) -> None:
+        self._prepare_mode = prepare
+        if self._last_settings is not None:
+            self.render_job(self._last_job, self._last_settings, fit=False)
+
+    def set_cbn_hit_polys(self, hit_polys: List[Tuple[int, List[Point2D], List[List[Point2D]]]]) -> None:
+        hits: List[Tuple[int, Polygon]] = []
+        for rid, ext, holes in hit_polys:
+            if len(ext) < 3: continue
+            valid_holes = [h for h in holes if len(h) >= 3]
+            poly        = Polygon(ext, valid_holes)
+            if not poly.is_valid:
+                poly = poly.buffer(0)
+            if not poly.is_empty:
+                hits.append((rid, poly))
+        self._cbn_hits = hits
+
+    def _to_bed(self, pos: QPoint) -> Point2D:
+        scene_pt = self.mapToScene(pos)
+        bh       = self._last_settings.bed_height_mm if self._last_settings else 200.0
+        return (float(scene_pt.x()), float(bh - scene_pt.y()))
+
+    @staticmethod
+    def _corner_hit(pt: Point2D, rect: Tuple[float, float, float, float], tol: float = 4.5) -> Optional[Point2D]:
+        x0, y0, x1, y1 = rect
+        corners = [((x0, y0), (x1, y1)), ((x1, y0), (x0, y1)), ((x0, y1), (x1, y0)), ((x1, y1), (x0, y0))]
+        for c, opp in corners:
+            if math.hypot(pt[0] - c[0], pt[1] - c[1]) <= tol:
+                return opp
+        return None
+
+    @staticmethod
+    def _point_in_rect(pt: Point2D, rect: Tuple[float, float, float, float]) -> bool:
+        return rect[0] <= pt[0] <= rect[2] and rect[1] <= pt[1] <= rect[3]
+
+    @staticmethod
+    def _near_rect_border(pt: Point2D, rect: Tuple[float, float, float, float], tol: float = 4.0) -> bool:
+        in_outer = (rect[0] - tol) <= pt[0] <= (rect[2] + tol) and (rect[1] - tol) <= pt[1] <= (rect[3] + tol)
+        in_inner = (rect[0] + tol) <= pt[0] <= (rect[2] - tol) and (rect[1] + tol) <= pt[1] <= (rect[3] - tol)
+        return in_outer and not in_inner
+
+    def _pick_drag_mode(self, pt: Point2D, s: PlotterSettings) -> Optional[str]:
+        bx, by, bw, bh = s.boundary_rect()
+        bnd_rect       = (bx, by, bx + bw, by + bh)
+        art_bounds     = self._last_job.bed_bounds if (self._last_job and self._last_job.bed_bounds) else None
+
+        if art_bounds is not None and not s.lock_image:
+            opp = self._corner_hit(pt, art_bounds)
+            if opp is not None:
+                self._drag_anchor   = opp
+                self._orig_art_rect = art_bounds
+                return "scale_art"
+
+        if not s.lock_boundary:
+            opp = self._corner_hit(pt, bnd_rect)
+            if opp is not None:
+                self._drag_anchor   = opp
+                self._orig_bnd_rect = (bx, by, bw, bh)
+                return "resize_bound"
+
+        if art_bounds is not None and not s.lock_image and self._point_in_rect(pt, art_bounds):
+            self._orig_art_rect = art_bounds
+            return "move_art"
+
+        if not s.lock_boundary and (self._near_rect_border(pt, bnd_rect) or (s.lock_image and self._point_in_rect(pt, bnd_rect))):
+            self._orig_bnd_rect = (bx, by, bw, bh)
+            return "move_bound"
+
+        return None
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.LeftButton:
-            self._press_pos = event.pos()
+        if event.button() == Qt.LeftButton and self._last_settings is not None:
+            self._press_pos  = event.pos()
+            self._drag_moved = False
+            if self._prepare_mode:
+                pt   = self._to_bed(event.pos())
+                mode = self._pick_drag_mode(pt, self._last_settings)
+                if mode is not None:
+                    self._drag_mode      = mode
+                    self._drag_start_bed = pt
+                    event.accept()
+                    return
+        self._drag_mode = None
         super().mousePressEvent(event)
 
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._drag_mode is None or self._press_pos is None or self._last_settings is None:
+            super().mouseMoveEvent(event)
+            return
+        if not self._drag_moved and (event.pos() - self._press_pos).manhattanLength() <= 4:
+            return
+        self._drag_moved = True
+        pt = self._to_bed(event.pos())
+        self._apply_drag(pt)
+        event.accept()
+
+    def _scale_art_drag(self, pt: Point2D) -> None:
+        ax, ay             = self._drag_anchor
+        ox0, oy0, ox1, oy1 = self._orig_art_rect
+        old_diag           = max(1.0, math.hypot(ox1 - ox0, oy1 - oy0))
+        new_diag           = max(4.0, math.hypot(pt[0] - ax, pt[1] - ay))
+        factor             = max(0.1, min(10.0, new_diag / old_diag))
+        old_cx             = (ox0 + ox1) / 2.0
+        old_cy             = (oy0 + oy1) / 2.0
+        new_cx             = ax + (old_cx - ax) * factor
+        new_cy             = ay + (old_cy - ay) * factor
+        hw                 = (ox1 - ox0) * factor / 2.0
+        hh                 = (oy1 - oy0) * factor / 2.0
+        self._orig_art_rect = (new_cx - hw, new_cy - hh, new_cx + hw, new_cy + hh)
+        self.artwork_scaled.emit(factor, new_cx, new_cy)
+
+    def _apply_drag(self, pt: Point2D) -> None:
+        s = self._last_settings
+        if s is None: return
+        dx = pt[0] - self._drag_start_bed[0]
+        dy = pt[1] - self._drag_start_bed[1]
+
+        if self._drag_mode == "move_art":
+            self._drag_start_bed = pt
+            self.artwork_moved.emit(dx, dy)
+            return
+        if self._drag_mode == "scale_art":
+            self._scale_art_drag(pt)
+            return
+        if self._drag_mode == "move_bound":
+            bx, by, bw, bh = self._orig_bnd_rect
+            nx = max(0.0, min(s.bed_width_mm - bw, bx + dx))
+            ny = max(0.0, min(s.bed_height_mm - bh, by + dy))
+            self.boundary_changed.emit(nx, ny, bw, bh)
+            return
+        if self._drag_mode == "resize_bound":
+            ax, ay = self._drag_anchor
+            cx     = max(0.0, min(s.bed_width_mm, pt[0]))
+            cy     = max(0.0, min(s.bed_height_mm, pt[1]))
+            self.boundary_changed.emit(min(ax, cx), min(ay, cy), max(10.0, abs(cx - ax)), max(10.0, abs(cy - ay)))
+
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        super().mouseReleaseEvent(event)
-        if event.button() != Qt.LeftButton or self._press_pos is None:
+        was_drag = self._drag_mode is not None
+        moved    = self._drag_moved
+        self._drag_mode  = None
+        self._drag_moved = False
+        if not was_drag:
+            super().mouseReleaseEvent(event)
+        else:
+            event.accept()
+
+        if moved or event.button() != Qt.LeftButton or self._press_pos is None:
             return
         if (event.pos() - self._press_pos).manhattanLength() > 4:
             return
         if not self._cbn_hits or self._last_settings is None:
             return
 
-        scene_pt = self.mapToScene(event.pos())
-        bx       = float(scene_pt.x())
-        by       = float(self._last_settings.bed_height_mm - scene_pt.y())
-        pt       = Point(bx, by)
-
-        # Pick smallest containing polygon so inner islands win over outer backdrops.
-        matches = [(poly.area, rid) for rid, _cidx, poly in self._cbn_hits if poly.contains(pt)]
+        bx, by  = self._to_bed(event.pos())
+        pt      = Point(bx, by)
+        matches = [(poly.area, rid) for rid, poly in self._cbn_hits if poly.contains(pt)]
         if matches:
             matches.sort(key=lambda item: item[0])
             self.region_clicked.emit(matches[0][1])
@@ -81,118 +221,98 @@ class BedCanvas(QGraphicsView):
 
     def fit_bed(self, settings: Optional[PlotterSettings] = None) -> None:
         s = settings or self._last_settings
-        if s is None:
-            return
+        if s is None: return
         rect = QRectF(-12.0, -12.0, s.bed_width_mm + 24.0, s.bed_height_mm + 24.0)
         self.fitInView(rect, Qt.KeepAspectRatio)
 
     def _to_scene(self, x_mm: float, y_mm: float, bed_h: float) -> QPointF:
-        # Printer origin (0, 0) is bottom-left; Qt scene Y grows downward.
         return QPointF(x_mm, bed_h - y_mm)
 
-    def render_job(
-        self,
-        job: Optional[PlotJob],
-        settings: PlotterSettings,
-        fit: bool = False,
-    ) -> None:
-        self._last_job = job
-        self._last_settings = settings
-        self._scene.clear()
+    def _draw_corner_handles(self, rect: Tuple[float, float, float, float], bed_h: float, color_hex: str) -> None:
+        x0, y0, x1, y1 = rect
+        hr    = 2.0
+        pen   = QPen(QColor("#111111"), 0.35)
+        brush = QBrush(QColor(color_hex))
+        for cx, cy in ((x0, y0), (x1, y0), (x0, y1), (x1, y1)):
+            sp = self._to_scene(cx, cy, bed_h)
+            self._scene.addRect(QRectF(sp.x() - hr, sp.y() - hr, hr * 2.0, hr * 2.0), pen, brush)
 
-        bw = settings.bed_width_mm
-        bh = settings.bed_height_mm
-
-        # Bed plate background
+    def _draw_bed_grid(self, bw: float, bh: float) -> None:
         bed_pen = QPen(QColor("#5C6773"), 0.8)
         bed_pen.setCosmetic(False)
-        self._scene.addRect(
-            QRectF(0.0, 0.0, bw, bh),
-            bed_pen,
-            QBrush(QColor("#F7F7F4")),
-        )
+        self._scene.addRect(QRectF(0.0, 0.0, bw, bh), bed_pen, QBrush(QColor("#F7F7F4")))
 
-        # 10mm minor grid and 50mm major grid
         minor_pen = QPen(QColor("#E2E5EA"), 0.3)
         major_pen = QPen(QColor("#C8CDD6"), 0.5)
-
         x = 10.0
         while x < bw:
-            pen = major_pen if int(round(x)) % 50 == 0 else minor_pen
-            self._scene.addLine(x, 0.0, x, bh, pen)
+            self._scene.addLine(x, 0.0, x, bh, major_pen if int(round(x)) % 50 == 0 else minor_pen)
             x += 10.0
-
         y = 10.0
         while y < bh:
-            pen = major_pen if int(round(y)) % 50 == 0 else minor_pen
-            self._scene.addLine(0.0, y, bw, y, pen)
+            self._scene.addLine(0.0, y, bw, y, major_pen if int(round(y)) % 50 == 0 else minor_pen)
             y += 10.0
 
-        # Printable area guide box
-        pw = settings.print_width_mm
-        ph = settings.print_height_mm
-        px0 = (bw - pw) / 2.0
-        py0 = (bh - ph) / 2.0
-        guide_pen = QPen(QColor("#4FA3D1"), 0.5, Qt.DashLine)
-        self._scene.addRect(QRectF(px0, py0, pw, ph), guide_pen)
-
-        # Origin axes indicator at bottom-left (0, 0)
         self._scene.addLine(0.0, bh, 15.0, bh, QPen(QColor("#D94A4A"), 1.0))
         self._scene.addLine(0.0, bh, 0.0, bh - 15.0, QPen(QColor("#3CA35B"), 1.0))
 
+    def render_job(
+        self, job: Optional[PlotJob], settings: PlotterSettings, fit: bool = False
+    ) -> None:
+        self._last_job      = job
+        self._last_settings = settings
+        self._scene.clear()
+
+        bw, bh = settings.bed_width_mm, settings.bed_height_mm
+        self._draw_bed_grid(bw, bh)
+
+        bx, by, p_w, p_h = settings.boundary_rect()
+        guide_pen = QPen(QColor("#4FA3D1"), 0.65, Qt.DashLine)
+        self._scene.addRect(QRectF(bx, bh - (by + p_h), p_w, p_h), guide_pen)
+        if self._prepare_mode and not settings.lock_boundary:
+            self._draw_corner_handles((bx, by, bx + p_w, by + p_h), bh, "#4FA3D1")
+
         if job is None:
-            if fit:
-                self.fit_bed(settings)
+            if fit: self.fit_bed(settings)
             return
 
-        # Optional skirt boundary preview
-        if settings.enable_skirt and job.bed_bounds is not None:
+        if settings.enable_skirt and not self._prepare_mode and job.bed_bounds is not None:
             min_x, min_y, max_x, max_y = job.bed_bounds
-            m = settings.skirt_margin_mm
+            m   = settings.skirt_margin_mm
             sx0 = max(0.0, min_x - m)
             sy0 = max(0.0, min_y - m)
             sx1 = min(bw, max_x + m)
             sy1 = min(bh, max_y + m)
-            skirt_pen = QPen(QColor("#E69F00"), 0.5, Qt.DotLine)
-            self._scene.addRect(
-                QRectF(sx0, bh - sy1, sx1 - sx0, sy1 - sy0), skirt_pen
-            )
+            self._scene.addRect(QRectF(sx0, bh - sy1, sx1 - sx0, sy1 - sy0), QPen(QColor("#E69F00"), 0.5, Qt.DotLine))
 
-        # Draw enabled layers and optional travel moves
         travel_pen = QPen(QColor(80, 175, 220, 120), 0.35, Qt.DashLine)
         prev_pt: Optional[QPointF] = None
 
         for layer in job.layers:
-            if not layer.enabled:
-                continue
+            if not layer.enabled: continue
             qcolor = QColor(layer.hex_color)
-            if not qcolor.isValid():
-                qcolor = QColor("#111111")
-
+            if not qcolor.isValid(): qcolor = QColor("#111111")
             outline_pen = QPen(qcolor, 0.55, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-            hatch_pen = QPen(qcolor, 0.38, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            hatch_pen   = QPen(qcolor, 0.38, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
 
-            polys = list(layer.outlines)
-            if self._show_hatches:
-                polys.extend(layer.hatches)
-
+            polys = list(layer.outlines) + (list(layer.hatches) if self._show_hatches else [])
             for poly in polys:
-                if len(poly.points) < 2:
-                    continue
+                if len(poly.points) < 2: continue
                 first = self._to_scene(poly.points[0][0], poly.points[0][1], bh)
                 if self._show_travel and prev_pt is not None:
-                    self._scene.addLine(
-                        prev_pt.x(), prev_pt.y(), first.x(), first.y(), travel_pen
-                    )
-
+                    self._scene.addLine(prev_pt.x(), prev_pt.y(), first.x(), first.y(), travel_pen)
                 path = QPainterPath(first)
                 for px, py in poly.points[1:]:
                     path.lineTo(self._to_scene(px, py, bh))
                 self._scene.addPath(path, hatch_pen if poly.is_hatch else outline_pen)
-                last_x, last_y = poly.points[-1]
-                prev_pt = self._to_scene(last_x, last_y, bh)
+                prev_pt = self._to_scene(poly.points[-1][0], poly.points[-1][1], bh)
 
-        # Optional canvas text annotations (e.g. Z-step labels, hatch spacing labels)
+        if self._prepare_mode and job.bed_bounds is not None and not job.source_path.startswith("calibration:"):
+            ax0, ay0, ax1, ay1 = job.bed_bounds
+            self._scene.addRect(QRectF(ax0, bh - ay1, ax1 - ax0, ay1 - ay0), QPen(QColor("#E67E22"), 0.65, Qt.DashLine))
+            if not settings.lock_image:
+                self._draw_corner_handles(job.bed_bounds, bh, "#E67E22")
+
         if job.annotations:
             font = self.font()
             font.setPointSizeF(3.5)
@@ -203,5 +323,4 @@ class BedCanvas(QGraphicsView):
                 pt = self._to_scene(ax, ay, bh)
                 item.setPos(pt.x(), pt.y() - 3.5)
 
-        if fit:
-            self.fit_bed(settings)
+        if fit: self.fit_bed(settings)

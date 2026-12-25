@@ -4,6 +4,8 @@
 import math
 from typing import List, Optional, Tuple
 
+from shapely.geometry import GeometryCollection, LineString, MultiLineString, Polygon, box
+
 from .settings import ColourLayer, FilledRegion, PlotterSettings, Point2D, Polyline
 
 
@@ -30,23 +32,17 @@ def compute_bounds(layers: List[ColourLayer]) -> Optional[Tuple[float, float, fl
     found = False
     for x, y in _iter_layer_points(layers):
         found = True
-        if x < min_x:
-            min_x = x
-        if y < min_y:
-            min_y = y
-        if x > max_x:
-            max_x = x
-        if y > max_y:
-            max_y = y
-    if not found:
-        return None
-    return (min_x, min_y, max_x, max_y)
+        if x < min_x: min_x = x
+        if y < min_y: min_y = y
+        if x > max_x: max_x = x
+        if y > max_y: max_y = y
+    return (min_x, min_y, max_x, max_y) if found else None
 
 
 def transform_layers_to_bed(
     layers: List[ColourLayer], settings: PlotterSettings
 ) -> Tuple[List[ColourLayer], Optional[Tuple[float, float, float, float]]]:
-    """Scale layers uniformly to fit printable area, center on bed, and invert Y."""
+    """Scale layers uniformly, place at artwork center, and invert Y to bed mm."""
     bounds = compute_bounds(layers)
     if bounds is None:
         return [], None
@@ -54,19 +50,18 @@ def transform_layers_to_bed(
     min_x, min_y, max_x, max_y = bounds
     src_w = max(max_x - min_x, 1e-6)
     src_h = max(max_y - min_y, 1e-6)
-    scale = min(settings.print_width_mm / src_w, settings.print_height_mm / src_h)
+    _bx, _by, bw, bh = settings.boundary_rect()
+    scale = settings.art_scale_override if settings.art_scale_override is not None else min(bw / src_w, bh / src_h)
 
     src_cx = (min_x + max_x) / 2.0
     src_cy = (min_y + max_y) / 2.0
-    bed_cx, bed_cy = settings.bed_center
+    bcx, bcy = settings.boundary_center()
+    art_cx = settings.art_center_x_mm if settings.art_center_x_mm is not None else bcx
+    art_cy = settings.art_center_y_mm if settings.art_center_y_mm is not None else bcy
 
     def map_pt(pt: Point2D) -> Point2D:
         # Invert Y so image/SVG top-down coordinates match printer bottom-left origin.
-        bx = bed_cx + (pt[0] - src_cx) * scale
-        by = bed_cy - (pt[1] - src_cy) * scale
-        bx = max(0.0, min(settings.bed_width_mm, bx))
-        by = max(0.0, min(settings.bed_height_mm, by))
-        return (bx, by)
+        return (art_cx + (pt[0] - src_cx) * scale, art_cy - (pt[1] - src_cy) * scale)
 
     out_layers: List[ColourLayer] = []
     for layer in layers:
@@ -100,8 +95,76 @@ def transform_layers_to_bed(
             )
         )
 
-    bed_bounds = compute_bounds(out_layers)
-    return out_layers, bed_bounds
+    return out_layers, compute_bounds(out_layers)
+
+
+def _clip_line_geom(geom, poly: Polyline) -> List[Polyline]:
+    if geom.is_empty: return []
+    if isinstance(geom, LineString):
+        pts = [(float(x), float(y)) for x, y in geom.coords]
+        return [Polyline(points=pts, is_hatch=poly.is_hatch, is_closed=False, z_override=poly.z_override, feed_override=poly.feed_override)] if len(pts) >= 2 else []
+    if isinstance(geom, (MultiLineString, GeometryCollection)):
+        out: List[Polyline] = []
+        for part in geom.geoms:
+            out.extend(_clip_line_geom(part, poly))
+        return out
+    return []
+
+
+def _clip_poly_geom(geom, z_index: int) -> List[FilledRegion]:
+    if geom.is_empty: return []
+    if isinstance(geom, Polygon):
+        ext = [(float(x), float(y)) for x, y in geom.exterior.coords]
+        if len(ext) < 4: return []
+        holes = [[(float(x), float(y)) for x, y in r.coords] for r in geom.interiors if len(r.coords) >= 4]
+        return [FilledRegion(exterior=ext, holes=holes, z_index=z_index)]
+    if hasattr(geom, "geoms"):
+        out: List[FilledRegion] = []
+        for part in geom.geoms:
+            out.extend(_clip_poly_geom(part, z_index))
+        return out
+    return []
+
+
+def clip_layers_to_boundary(
+    layers: List[ColourLayer], settings: PlotterSettings
+) -> List[ColourLayer]:
+    """Strictly clip all outlines, filled regions, and hatches to settings.boundary_rect()."""
+    bx, by, bw, bh = settings.boundary_rect()
+    clip_box       = box(bx, by, bx + bw, by + bh)
+    out: List[ColourLayer] = []
+
+    for layer in layers:
+        c_outlines: List[Polyline] = []
+        for poly in layer.outlines:
+            if len(poly.points) < 2: continue
+            c_outlines.extend(_clip_line_geom(clip_box.intersection(LineString(poly.points)), poly))
+
+        c_regions: List[FilledRegion] = []
+        for reg in layer.regions:
+            if len(reg.exterior) < 3: continue
+            pg = Polygon(reg.exterior, [h for h in reg.holes if len(h) >= 3])
+            if not pg.is_valid: pg = pg.buffer(0)
+            c_regions.extend(_clip_poly_geom(clip_box.intersection(pg), reg.z_index))
+
+        c_hatches: List[Polyline] = []
+        for poly in layer.hatches:
+            if len(poly.points) < 2: continue
+            c_hatches.extend(_clip_line_geom(clip_box.intersection(LineString(poly.points)), poly))
+
+        out.append(
+            ColourLayer(
+                name=layer.name,
+                hex_color=layer.hex_color,
+                enabled=layer.enabled,
+                shading_enabled=layer.shading_enabled,
+                spacing_scale=layer.spacing_scale,
+                outlines=c_outlines,
+                regions=c_regions,
+                hatches=c_hatches,
+            )
+        )
+    return out
 
 
 def _dist_sq(a: Point2D, b: Point2D) -> float:

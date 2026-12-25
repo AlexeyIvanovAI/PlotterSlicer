@@ -28,11 +28,19 @@ PREPROCESS_BRIGHTNESS = "brightness_cutoff"
 class PlotterSettings:
     """Global machine, Z-height, speed, hatching, and raster settings."""
 
-    # Bed and scaling (defaults match Monoprice Maker Select Plus)
-    bed_width_mm:    float = 200.0
-    bed_height_mm:   float = 200.0
-    print_width_mm:  float = 150.0
-    print_height_mm: float = 150.0
+    # Bed, printable boundary, and interactive placement
+    bed_width_mm:       float           = 200.0
+    bed_height_mm:      float           = 200.0
+    bound_x_mm:         float           = 25.0
+    bound_y_mm:         float           = 25.0
+    print_width_mm:     float           = 150.0
+    print_height_mm:    float           = 150.0
+    lock_image:         bool            = False
+    lock_boundary:      bool            = False
+    auto_center:        bool            = True
+    art_center_x_mm:    Optional[float] = None
+    art_center_y_mm:    Optional[float] = None
+    art_scale_override: Optional[float] = None
 
     # Pen Z heights and feedrates
     z_draw_mm:   float = 1.4
@@ -90,6 +98,18 @@ class PlotterSettings:
     @property
     def bed_center(self) -> Point2D:
         return (self.bed_width_mm / 2.0, self.bed_height_mm / 2.0)
+
+    def boundary_rect(self) -> Tuple[float, float, float, float]:
+        """Return (x, y, w, h) of printable boundary clamped inside the bed."""
+        bw = max(10.0, min(self.bed_width_mm, self.print_width_mm))
+        bh = max(10.0, min(self.bed_height_mm, self.print_height_mm))
+        bx = max(0.0, min(self.bed_width_mm - bw, self.bound_x_mm))
+        by = max(0.0, min(self.bed_height_mm - bh, self.bound_y_mm))
+        return (bx, by, bw, bh)
+
+    def boundary_center(self) -> Point2D:
+        bx, by, bw, bh = self.boundary_rect()
+        return (bx + bw / 2.0, by + bh / 2.0)
 
 
 @dataclass
