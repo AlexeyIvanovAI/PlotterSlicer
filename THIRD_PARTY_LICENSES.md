@@ -15,5 +15,6 @@ All direct Python dependencies listed in `requirements.txt` are GPLv3-compatible
 | `potrace` (CLI) | GPL-2.0-or-later | Yes | https://potrace.sourceforge.net/ |
 | `onnxruntime` | MIT | Yes | https://onnxruntime.ai/ |
 | `informative-drawings-line-art-onnx` (model weights, downloaded at runtime) | MIT | Yes | https://huggingface.co/rocca/informative-drawings-line-art-onnx |
+| `U2-Net (u2netp.onnx)` (salient object detection weights, downloaded at runtime) | Apache-2.0 | Yes | https://github.com/xuebinqin/U-2-Net |
 
 Note: `opencv-python-headless` is used instead of `opencv-python` to avoid Qt GUI plugin conflicts with `PySide6` on Linux while providing full OpenCV image processing support.

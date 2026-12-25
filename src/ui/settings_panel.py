@@ -287,22 +287,38 @@ class SettingsPanel(QWidget):
         box  = QGroupBox("Raster Vectorizer (Selected Object)")
         vbox = QVBoxLayout(box)
 
+        self.chk_remove_bg    = QCheckBox("Remove Background (Subject Only)")
         self.chk_pass_neural  = QCheckBox("Neural Ink (ONNX)")
         self.chk_pass_opencv  = QCheckBox("OpenCV Ink (Fine Details)")
         self.chk_pass_shadows = QCheckBox("Brightness Cutoff (Bold Shadows)")
         self.chk_pass_color   = QCheckBox("Colour Regions (Shading)")
         self.chk_pass_cbn     = QCheckBox("Colour-by-Number Labels (1-X)")
+        self.chk_pass_photo   = QCheckBox("Photo Engraving (Cross-Hatch)")
+        self.chk_photo_detail = QCheckBox("Photo Detail Lines (XDoG)")
 
+        self.chk_remove_bg.setChecked(self._settings.remove_background)
         self.chk_pass_neural.setChecked(self._settings.pass_neural_ink)
         self.chk_pass_opencv.setChecked(self._settings.pass_opencv_ink)
         self.chk_pass_shadows.setChecked(self._settings.pass_brightness_shadows)
         self.chk_pass_color.setChecked(self._settings.pass_color_regions)
         self.chk_pass_cbn.setChecked(self._settings.pass_cbn_labels)
+        self.chk_pass_photo.setChecked(self._settings.pass_photo_engraving)
+        self.chk_photo_detail.setChecked(self._settings.photo_detail_lines)
 
-        for chk in (self.chk_pass_neural, self.chk_pass_opencv, self.chk_pass_shadows, self.chk_pass_color, self.chk_pass_cbn):
+        for chk in (
+            self.chk_remove_bg, self.chk_pass_neural, self.chk_pass_opencv,
+            self.chk_pass_shadows, self.chk_pass_color, self.chk_pass_cbn,
+            self.chk_pass_photo, self.chk_photo_detail,
+        ):
             vbox.addWidget(chk)
 
+        btn_photo_preset = QPushButton("Photo Portrait Preset")
+        btn_photo_preset.clicked.connect(self._apply_photo_portrait_preset)
+        vbox.addWidget(btn_photo_preset)
+
         form = QFormLayout()
+        self.bg_cutoff       = self._dspin(0.05, 0.95, 0.05, 2, self._settings.bg_subject_cutoff, emit=False)
+        self.photo_levels    = self._ispin(2, 6, self._settings.photo_levels, emit=False)
         self.line_sens       = self._slider(1, 15, self._settings.line_art_sensitivity)
         self.line_tex_clean  = self._slider(0, 10, self._settings.line_art_texture_cleanup)
         self.potrace_turd    = self._ispin(0, 250, self._settings.potrace_turdsize, step=5, emit=False)
@@ -320,6 +336,8 @@ class SettingsPanel(QWidget):
         self.btn_retrace = ProgressButton("Re-Trace Image")
         self.btn_retrace.clicked.connect(self._on_retrace)
 
+        form.addRow("Subject Cutoff:", self.bg_cutoff)
+        form.addRow("Photo Levels:", self.photo_levels)
         form.addRow("Threshold / Sens:", self.line_sens)
         form.addRow("Texture Cleanup:", self.line_tex_clean)
         form.addRow("Speckle (turdsize):", self.potrace_turd)
@@ -526,6 +544,11 @@ class SettingsPanel(QWidget):
         s.pass_brightness_shadows  = self.chk_pass_shadows.isChecked()
         s.pass_color_regions       = self.chk_pass_color.isChecked()
         s.pass_cbn_labels          = self.chk_pass_cbn.isChecked()
+        s.pass_photo_engraving     = self.chk_pass_photo.isChecked()
+        s.remove_background        = self.chk_remove_bg.isChecked()
+        s.bg_subject_cutoff        = self.bg_cutoff.value()
+        s.photo_levels             = self.photo_levels.value()
+        s.photo_detail_lines       = self.chk_photo_detail.isChecked()
         s.potrace_turdsize         = self.potrace_turd.value()
         s.potrace_alphamax         = self.potrace_alpha.value()
         s.line_art_sensitivity     = self.line_sens.value()
@@ -768,3 +791,15 @@ class SettingsPanel(QWidget):
     def _on_save_pen_clicked(self) -> None:
         self.sync_to_settings()
         self.save_pen_settings_requested.emit()
+
+    def _apply_photo_portrait_preset(self) -> None:
+        self.chk_remove_bg.setChecked(True)
+        self.chk_pass_photo.setChecked(True)
+        self.chk_photo_detail.setChecked(True)
+        self.chk_pass_neural.setChecked(False)
+        self.chk_pass_opencv.setChecked(False)
+        self.chk_pass_shadows.setChecked(False)
+        self.chk_pass_color.setChecked(False)
+        self.chk_pass_cbn.setChecked(False)
+        self.chk_auto_bw.setChecked(True)
+        self.sync_to_settings()

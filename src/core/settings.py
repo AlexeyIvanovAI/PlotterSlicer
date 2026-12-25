@@ -73,13 +73,18 @@ class PlotterSettings:
     cross_hatch_dark_threshold: float = 0.45
 
     # Stackable raster trace passes
-    pass_neural_ink:         bool = True
-    pass_opencv_ink:         bool = False
-    pass_brightness_shadows: bool = False
-    pass_color_regions:      bool = True
-    pass_cbn_labels:         bool = False
-    auto_bw_mode:            bool = False
-    plot_region_numbers:     bool = False
+    pass_neural_ink:         bool  = True
+    pass_opencv_ink:         bool  = False
+    pass_brightness_shadows: bool  = False
+    pass_color_regions:      bool  = True
+    pass_cbn_labels:         bool  = False
+    pass_photo_engraving:    bool  = False
+    remove_background:       bool  = False
+    bg_subject_cutoff:       float = 0.45
+    photo_levels:            int   = 4
+    photo_detail_lines:      bool  = True
+    auto_bw_mode:            bool  = False
+    plot_region_numbers:     bool  = False
 
     # Raster-to-vector tracing parameters (PNG / JPEG)
     vectorize_mode:           str   = VECTORIZE_LINE_AND_COLOR

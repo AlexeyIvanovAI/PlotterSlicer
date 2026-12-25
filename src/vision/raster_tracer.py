@@ -116,14 +116,23 @@ def trace_raster_image(
     rgb = np.ascontiguousarray(rgb_override.copy(), dtype=np.uint8) if rgb_override is not None else _load_rgb_array(image_path)
 
     active_steps = sum([
+        bool(settings.remove_background),
         bool(settings.pass_neural_ink),
         bool(settings.pass_opencv_ink),
         bool(settings.pass_brightness_shadows),
+        bool(settings.pass_photo_engraving),
         bool(settings.pass_color_regions or settings.pass_cbn_labels),
-        bool(settings.pass_cbn_labels),
+        bool(settings.pass_cbn_labels and settings.plot_region_numbers),
     ])
     step_span = 84.0 / float(max(1, active_steps))
     done      = 0
+
+    if settings.remove_background:
+        from src.vision.bg_remover import remove_background_to_white
+        pct = int(10 + done * step_span)
+        _emit(progress_cb, pct, f"Tracing: Removing BG ({pct}%)")
+        rgb = remove_background_to_white(rgb, cutoff=settings.bg_subject_cutoff)
+        done += 1
 
     ink_layers:   List[ColourLayer]  = []
     color_layers: List[ColourLayer]  = []
@@ -143,6 +152,13 @@ def trace_raster_image(
         if lyr is not None and lyr.outlines:
             ink_layers.append(lyr)
         ink_mask = _merge_mask(ink_mask, mask)
+        done += 1
+
+    if settings.pass_photo_engraving:
+        from src.vision.photo_engraving import extract_photo_engraving_layers
+        pct = int(10 + done * step_span)
+        _emit(progress_cb, pct, f"Tracing: Photo Engraving ({pct}%)")
+        color_layers.extend(extract_photo_engraving_layers(rgb, settings))
         done += 1
 
     if settings.pass_color_regions or settings.pass_cbn_labels:
