@@ -13,11 +13,13 @@ from PIL import Image
 
 from src.core.settings import (
     PREPROCESS_BRIGHTNESS,
+    PREPROCESS_NEURAL,
     ColourLayer,
     PlotterSettings,
     Polyline,
 )
 from src.slicer.svg_parser import parse_svg
+from src.vision.neural_line_art import extract_neural_ink_gray
 
 
 def is_potrace_available() -> bool:
@@ -29,39 +31,52 @@ def _scharr_edge_gate(gray: np.ndarray, sens: int, tc: int) -> np.ndarray:
     gx   = cv2.Scharr(gray, cv2.CV_32F, 1, 0)
     gy   = cv2.Scharr(gray, cv2.CV_32F, 0, 1)
     grad = cv2.magnitude(gx, gy)
-    # Dilate slightly so the center of a 2px ink line stays inside the edge gate.
     grad_dil = cv2.dilate(grad, np.ones((3, 3), np.uint8))
     thr      = max(25.0, 95.0 - sens * 4.5 + tc * 4.5)
     return (grad_dil >= thr).astype(np.uint8) * 255
 
 
-def _build_bw_bitmap(rgb: np.ndarray, settings: PlotterSettings) -> tuple[np.ndarray, float]:
-    """Return (binary_255_ink_on_0_bg, upscale_factor) for Potrace."""
+def _build_opencv_ink(rgb: np.ndarray, settings: PlotterSettings, scale: float) -> np.ndarray:
     h, w  = rgb.shape[:2]
-    scale = 2.0 if max(h, w) < 1400 else 1.0
     work  = cv2.resize(rgb, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC) if scale > 1.0 else rgb
-
-    tc = max(0, min(10, int(settings.line_art_texture_cleanup)))
+    tc    = max(0, min(10, int(settings.line_art_texture_cleanup)))
     if tc > 0:
         work = cv2.edgePreservingFilter(
             work, flags=cv2.RECURS_FILTER, sigma_s=float(15 + tc * 6), sigma_r=0.08 + tc * 0.025
         )
-
     gray = cv2.cvtColor(work, cv2.COLOR_RGB2GRAY)
     sens = max(1, min(15, int(settings.line_art_sensitivity)))
 
     if settings.potrace_preprocess == PREPROCESS_BRIGHTNESS:
         blurred = cv2.GaussianBlur(gray, (3, 3), 0.8)
         cutoff  = max(40, min(230, 95 + sens * 8))
-        raw_ink = (blurred < cutoff).astype(np.uint8) * 255
-    else:
-        filtered = cv2.bilateralFilter(gray, d=5, sigmaColor=20, sigmaSpace=20)
-        blur_bg  = cv2.GaussianBlur(filtered, (0, 0), 7.0 * scale)
-        dodge    = cv2.divide(filtered, blur_bg, scale=255)
-        dodge_th = min(248, 224 + int(sens * 1.5))
-        dark_ink = (dodge < dodge_th).astype(np.uint8) * 255
-        gate     = _scharr_edge_gate(filtered, sens, tc)
-        raw_ink  = cv2.bitwise_and(dark_ink, gate)
+        return (blurred < cutoff).astype(np.uint8) * 255
+
+    filtered = cv2.bilateralFilter(gray, d=5, sigmaColor=20, sigmaSpace=20)
+    blur_bg  = cv2.GaussianBlur(filtered, (0, 0), 7.0 * scale)
+    dodge    = cv2.divide(filtered, blur_bg, scale=255)
+    dodge_th = min(248, 224 + int(sens * 1.5))
+    dark_ink = (dodge < dodge_th).astype(np.uint8) * 255
+    return cv2.bitwise_and(dark_ink, _scharr_edge_gate(filtered, sens, tc))
+
+
+def _build_bw_bitmap(rgb: np.ndarray, settings: PlotterSettings) -> tuple[np.ndarray, float]:
+    """Return (binary_255_ink_on_0_bg, upscale_factor) for Potrace."""
+    h, w    = rgb.shape[:2]
+    scale   = 2.0 if max(h, w) < 1400 else 1.0
+    raw_ink = None
+
+    if settings.potrace_preprocess == PREPROCESS_NEURAL:
+        neural_gray = extract_neural_ink_gray(rgb)
+        if neural_gray is not None:
+            if scale > 1.0:
+                neural_gray = cv2.resize(neural_gray, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC)
+            sens    = max(1, min(15, int(settings.line_art_sensitivity)))
+            cutoff  = max(120, min(245, 175 + sens * 4))
+            raw_ink = (neural_gray < cutoff).astype(np.uint8) * 255
+
+    if raw_ink is None:
+        raw_ink = _build_opencv_ink(rgb, settings, scale)
 
     # Kill 1-2px dirt dots before Potrace runs.
     k2      = np.ones((2, 2), np.uint8)
@@ -84,8 +99,10 @@ def _rescale_polylines(polylines: List[Polyline], inv_scale: float) -> List[Poly
     ]
 
 
-def extract_potrace_line_art(rgb: np.ndarray, settings: PlotterSettings) -> ColourLayer:
-    """Vectorize B&W ink bitmap via potrace -s and sample smooth Bezier curves."""
+def extract_potrace_line_art_and_mask(
+    rgb: np.ndarray, settings: PlotterSettings
+) -> tuple[ColourLayer, np.ndarray]:
+    """Vectorize B&W ink bitmap via potrace -s and return (ColourLayer, ink_mask_at_rgb_res)."""
     if not is_potrace_available():
         raise RuntimeError(
             "potrace CLI is not installed. Install it on Ubuntu with:\n"
@@ -122,7 +139,11 @@ def extract_potrace_line_art(rgb: np.ndarray, settings: PlotterSettings) -> Colo
     for lyr in svg_layers:
         outlines.extend(_rescale_polylines(lyr.outlines, inv_scale))
 
-    return ColourLayer(
+    h, w    = rgb.shape[:2]
+    mask_1x = cv2.resize(ink_mask, (w, h), interpolation=cv2.INTER_AREA) if ink_mask.shape != (h, w) else ink_mask
+    mask_1x = (mask_1x > 64).astype(np.uint8) * 255
+
+    layer = ColourLayer(
         name="Line Art (Black)",
         hex_color="#111111",
         enabled=True,
@@ -130,3 +151,10 @@ def extract_potrace_line_art(rgb: np.ndarray, settings: PlotterSettings) -> Colo
         outlines=outlines,
         regions=[],
     )
+    return layer, mask_1x
+
+
+def extract_potrace_line_art(rgb: np.ndarray, settings: PlotterSettings) -> ColourLayer:
+    """Vectorize B&W ink bitmap via potrace -s and sample smooth Bezier curves."""
+    layer, _ = extract_potrace_line_art_and_mask(rgb, settings)
+    return layer

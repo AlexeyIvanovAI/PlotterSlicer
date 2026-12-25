@@ -12,3 +12,4 @@ build/
 *.gcode
 *.log
 .DS_Store
+models/*.onnx

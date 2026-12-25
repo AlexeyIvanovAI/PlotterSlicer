@@ -19,7 +19,8 @@ from src.core.settings import (
     Polyline,
 )
 from src.slicer.hatching import generate_layer_hatches
-from src.vision.potrace_vectorizer import extract_potrace_line_art, is_potrace_available
+from src.vision.cel_color import _chaikin_smooth_closed
+from src.vision.potrace_vectorizer import extract_potrace_line_art_and_mask, is_potrace_available
 from src.vision.stick_font import render_number_strokes
 
 
@@ -104,7 +105,7 @@ def _contour_to_pts(cnt: np.ndarray, eps: float) -> List[Point2D]:
     pts    = [(float(p[0][0]), float(p[0][1])) for p in approx]
     if len(pts) >= 3 and pts[0] != pts[-1]:
         pts.append(pts[0])
-    return pts
+    return _chaikin_smooth_closed(pts, iterations=2) if len(pts) >= 4 else pts
 
 
 def _pole_of_inaccessibility(mask_shape: tuple, ext_cnt: np.ndarray, hole_cnts: List[np.ndarray]) -> Tuple[Point2D, float]:
@@ -201,6 +202,9 @@ def generate_cbn_document(rgb: np.ndarray, image_path: str, settings: PlotterSet
     clusters.sort(key=lambda item: item[2], reverse=True)
     clusters = clusters[:x_count]
 
+    line_art, ink_mask = extract_potrace_line_art_and_mask(rgb, settings) if is_potrace_available() else (None, None)
+    not_wall = cv2.bitwise_not(cv2.dilate(ink_mask, np.ones((3, 3), np.uint8), iterations=1)) if ink_mask is not None else None
+
     palette: List[CbnPaletteEntry] = []
     regions: List[CbnRegion]       = []
     kernel   = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
@@ -212,12 +216,13 @@ def generate_cbn_document(rgb: np.ndarray, image_path: str, settings: PlotterSet
         mask = (labels_2d == cidx).astype(np.uint8) * 255
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        if not_wall is not None:
+            mask = cv2.bitwise_and(mask, not_wall)
 
         extracted = _extract_cluster_regions(mask, num_idx, min_area, settings.raster_simplify_eps, next_rid)
         regions.extend(extracted)
         next_rid += len(extracted)
 
-    line_art = extract_potrace_line_art(rgb, settings) if is_potrace_available() else None
     return CbnDocument(
         source_path=image_path,
         width=float(w),
@@ -343,7 +348,8 @@ def build_cbn_job(
         hit_polys.append((reg.region_id, bed_ext, bed_holes))
         if eff_idx <= 0 or eff_idx not in layer_map:
             continue
-        layer_map[eff_idx].outlines.append(Polyline(points=bed_ext, is_closed=True))
+        if doc.line_art is None:
+            layer_map[eff_idx].outlines.append(Polyline(points=bed_ext, is_closed=True))
         layer_map[eff_idx].regions.append(FilledRegion(exterior=bed_ext, holes=bed_holes))
 
     layers = list(layer_map.values())

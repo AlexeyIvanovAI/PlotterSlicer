@@ -1,7 +1,7 @@
 # @author Alexey Ivanov
 """Stage B: Gradient-matched tonal & CIELAB colour shading region extraction."""
 
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -9,12 +9,28 @@ import numpy as np
 from src.core.settings import ColourLayer, FilledRegion, PlotterSettings, Point2D, Polyline
 
 
+def _chaikin_smooth_closed(pts: List[Point2D], iterations: int = 2) -> List[Point2D]:
+    if len(pts) < 4: return pts
+    ring = pts[:-1] if pts[0] == pts[-1] else list(pts)
+    for _ in range(iterations):
+        nxt: List[Point2D] = []
+        n = len(ring)
+        for i in range(n):
+            p0 = ring[i]
+            p1 = ring[(i + 1) % n]
+            nxt.append((0.75 * p0[0] + 0.25 * p1[0], 0.75 * p0[1] + 0.25 * p1[1]))
+            nxt.append((0.25 * p0[0] + 0.75 * p1[0], 0.25 * p0[1] + 0.75 * p1[1]))
+        ring = nxt
+    ring.append(ring[0])
+    return ring
+
+
 def _contour_to_points(cnt: np.ndarray, epsilon: float) -> List[Point2D]:
     approx = cv2.approxPolyDP(cnt, epsilon, True)
     pts    = [(float(p[0][0]), float(p[0][1])) for p in approx]
     if len(pts) >= 3 and pts[0] != pts[-1]:
         pts.append(pts[0])
-    return pts
+    return _chaikin_smooth_closed(pts, iterations=2) if len(pts) >= 4 else pts
 
 
 def _rgb_luminance(rgb: Tuple[int, int, int]) -> float:
@@ -85,9 +101,12 @@ def _mask_to_layer(
 
 
 def extract_cel_color_layers(
-    rgb: np.ndarray, settings: PlotterSettings, keep_outlines: bool = False
+    rgb: np.ndarray,
+    settings: PlotterSettings,
+    keep_outlines: bool = False,
+    ink_mask: Optional[np.ndarray] = None,
 ) -> List[ColourLayer]:
-    """Smooth gradients, quantize in CIELAB, and map tonal brightness to shading density."""
+    """Smooth gradients, quantize in CIELAB, wall with ink_mask, and map tone to shading."""
     bgr    = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
     smooth = max(1, min(10, int(settings.raster_smoothing)))
     sp, sr = 8 + smooth * 2, 16 + smooth * 4
@@ -108,6 +127,7 @@ def extract_cel_color_layers(
     centers_rgb    = cv2.cvtColor(centers_lab_u8, cv2.COLOR_LAB2RGB).reshape((k, 3))
     kernel         = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     white_lim      = float(settings.raster_white_threshold) / 255.0
+    not_wall       = cv2.bitwise_not(cv2.dilate(ink_mask, np.ones((3, 3), np.uint8), iterations=1)) if ink_mask is not None else None
 
     layers: List[ColourLayer] = []
     for cluster_idx in range(k):
@@ -118,6 +138,8 @@ def extract_cel_color_layers(
         mask = (labels_2d == cluster_idx).astype(np.uint8) * 255
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        if not_wall is not None:
+            mask = cv2.bitwise_and(mask, not_wall)
 
         layer = _mask_to_layer(mask, rgb_t, settings, keep_outlines=keep_outlines)
         if layer is not None:

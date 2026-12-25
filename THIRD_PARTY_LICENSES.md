@@ -13,5 +13,7 @@ All direct Python dependencies listed in `requirements.txt` are GPLv3-compatible
 | `shapely` | BSD-3-Clause | Yes | https://github.com/shapely/shapely |
 | `Pillow` | MIT-CMU (HPND) | Yes | https://python-pillow.org/ |
 | `potrace` (CLI) | GPL-2.0-or-later | Yes | https://potrace.sourceforge.net/ |
+| `onnxruntime` | MIT | Yes | https://onnxruntime.ai/ |
+| `informative-drawings-line-art-onnx` (model weights, downloaded at runtime) | MIT | Yes | https://huggingface.co/rocca/informative-drawings-line-art-onnx |
 
 Note: `opencv-python-headless` is used instead of `opencv-python` to avoid Qt GUI plugin conflicts with `PySide6` on Linux while providing full OpenCV image processing support.

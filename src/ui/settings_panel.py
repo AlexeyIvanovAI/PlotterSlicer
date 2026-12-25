@@ -27,6 +27,7 @@ from src.core.settings import (
     CBN_MODE_MULTI_PEN,
     PREPROCESS_BRIGHTNESS,
     PREPROCESS_INK,
+    PREPROCESS_NEURAL,
     SHADING_CROSS,
     SHADING_SERPENTINE,
     SHADING_SQUIGGLE,
@@ -175,7 +176,8 @@ class SettingsPanel(QScrollArea):
         self.vec_mode_combo.currentIndexChanged.connect(self._on_vec_mode_changed)
 
         self.prep_mode_combo = QComboBox()
-        self.prep_mode_combo.addItem("Ink Extraction (Anime/Art)", PREPROCESS_INK)
+        self.prep_mode_combo.addItem("Neural Ink (ONNX)", PREPROCESS_NEURAL)
+        self.prep_mode_combo.addItem("Ink Extraction (OpenCV)", PREPROCESS_INK)
         self.prep_mode_combo.addItem("Brightness Cutoff (Classic)", PREPROCESS_BRIGHTNESS)
         for i in range(self.prep_mode_combo.count()):
             if self.prep_mode_combo.itemData(i) == self._settings.potrace_preprocess:

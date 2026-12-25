@@ -1,7 +1,7 @@
 # @author Alexey Ivanov
 """Two-pass PNG/JPEG raster-to-vector tracer (Dedicated Line Art + Cel-Shaded Colour)."""
 
-from typing import List
+from typing import List, Optional
 
 import numpy as np
 from PIL import Image
@@ -15,7 +15,10 @@ from src.core.settings import (
 )
 from src.vision.cel_color import extract_cel_color_layers
 from src.vision.line_art import extract_line_art
-from src.vision.potrace_vectorizer import extract_potrace_line_art, is_potrace_available
+from src.vision.potrace_vectorizer import (
+    extract_potrace_line_art_and_mask,
+    is_potrace_available,
+)
 
 MAX_TRACE_DIM = 900
 
@@ -40,21 +43,26 @@ def _load_rgb_array(image_path: str) -> np.ndarray:
 
 def trace_raster_image(image_path: str, settings: PlotterSettings) -> List[ColourLayer]:
     """Run two-pass vectorization based on settings.vectorize_mode."""
-    rgb = _load_rgb_array(image_path)
-    mode = settings.vectorize_mode
+    rgb        = _load_rgb_array(image_path)
+    mode       = settings.vectorize_mode
     layers: List[ColourLayer] = []
+    line_layer: Optional[ColourLayer] = None
+    ink_mask: Optional[np.ndarray]    = None
+
+    if mode in (VECTORIZE_LINE_AND_COLOR, VECTORIZE_LINE_ONLY):
+        if is_potrace_available():
+            line_layer, ink_mask = extract_potrace_line_art_and_mask(rgb, settings)
+        else:
+            line_layer = extract_line_art(rgb, settings)
 
     if mode in (VECTORIZE_LINE_AND_COLOR, VECTORIZE_COLOR_ONLY):
         keep_outlines = mode == VECTORIZE_COLOR_ONLY
-        layers.extend(extract_cel_color_layers(rgb, settings, keep_outlines=keep_outlines))
+        layers.extend(
+            extract_cel_color_layers(rgb, settings, keep_outlines=keep_outlines, ink_mask=ink_mask)
+        )
 
     # Line Art is appended LAST so crisp black outlines draw on top of colour fills.
-    if mode in (VECTORIZE_LINE_AND_COLOR, VECTORIZE_LINE_ONLY):
-        if is_potrace_available():
-            line_layer = extract_potrace_line_art(rgb, settings)
-        else:
-            line_layer = extract_line_art(rgb, settings)
-        if line_layer.outlines:
-            layers.append(line_layer)
+    if line_layer is not None and line_layer.outlines:
+        layers.append(line_layer)
 
     return layers

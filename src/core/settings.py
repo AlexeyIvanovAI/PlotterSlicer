@@ -20,6 +20,7 @@ VECTORIZE_CBN            = "colour_by_number"
 CBN_MODE_COLOURING_PAGE = "cbn_colouring_page"
 CBN_MODE_MULTI_PEN      = "cbn_multi_pen"
 
+PREPROCESS_NEURAL     = "neural_ink"
 PREPROCESS_INK        = "ink_extraction"
 PREPROCESS_BRIGHTNESS = "brightness_cutoff"
 
@@ -72,7 +73,7 @@ class PlotterSettings:
 
     # Two-pass raster-to-vector tracing (PNG / JPEG)
     vectorize_mode:           str   = VECTORIZE_LINE_AND_COLOR
-    potrace_preprocess:       str   = PREPROCESS_INK
+    potrace_preprocess:       str   = PREPROCESS_NEURAL
     potrace_turdsize:         int   = 25
     potrace_alphamax:         float = 1.0
     potrace_opttolerance:     float = 0.2
