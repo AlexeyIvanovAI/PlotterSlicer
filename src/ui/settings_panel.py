@@ -82,6 +82,8 @@ class SettingsPanel(QWidget):
     object_selected             = Signal(int)
     object_visibility_changed   = Signal(int, bool)
     object_transform_edited     = Signal(float, float, float)
+    edit_image_requested        = Signal()
+    reset_image_requested       = Signal()
 
     def __init__(self, settings: PlotterSettings, parent=None):
         super().__init__(parent)
@@ -237,6 +239,17 @@ class SettingsPanel(QWidget):
         btn_row.addWidget(btn_lock)
         btn_row.addWidget(btn_del)
         vbox.addLayout(btn_row)
+
+        img_row = QHBoxLayout()
+        self.btn_edit_img  = QPushButton("Edit Image...")
+        self.btn_reset_img = QPushButton("Reset Image")
+        self.btn_edit_img.setEnabled(False)
+        self.btn_reset_img.setEnabled(False)
+        self.btn_edit_img.clicked.connect(self.edit_image_requested.emit)
+        self.btn_reset_img.clicked.connect(self.reset_image_requested.emit)
+        img_row.addWidget(self.btn_edit_img)
+        img_row.addWidget(self.btn_reset_img)
+        vbox.addLayout(img_row)
 
         form = QFormLayout()
         self.obj_x_spin     = self._dspin(-200.0, 400.0, 2.0, 1, 100.0, emit=False)
@@ -513,6 +526,8 @@ class SettingsPanel(QWidget):
 
     def set_object_transform_readout(self, obj: Optional[BedObject]) -> None:
         self._updating_objs = True
+        self.btn_edit_img.setEnabled(obj is not None and obj.is_raster)
+        self.btn_reset_img.setEnabled(obj is not None and obj.edited_rgb is not None)
         if obj is not None:
             self.obj_x_spin.setValue(obj.center_x_mm)
             self.obj_y_spin.setValue(obj.center_y_mm)

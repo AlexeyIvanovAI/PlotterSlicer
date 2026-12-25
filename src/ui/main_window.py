@@ -29,12 +29,14 @@ from src.hardware.streamer import GCodeStreamer
 from src.slicer.calibration import generate_calibration_job
 from src.ui.bed_canvas import BedCanvas
 from src.ui.calibration_tab import CalibrationPanel
+from src.ui.image_editor import ImageEditorDialog
 from src.ui.pen_swap_dialog import PenSwapDialog
 from src.ui.printer_panel import PrinterPanel
 from src.ui.settings_panel import SettingsPanel
 from src.ui.styles import DARK_STYLESHEET
 from src.ui.trace_worker import TraceWorker
 from src.vision.colour_by_number import CbnPaletteEntry, describe_hex_color
+from src.vision.raster_tracer import _load_rgb_array
 from src.vision.svg_exporter import export_job_to_svg
 
 
@@ -145,6 +147,8 @@ class MainWindow(QMainWindow):
         self.settings_panel.object_selected.connect(self._select_object)
         self.settings_panel.object_visibility_changed.connect(self._on_object_visibility)
         self.settings_panel.object_transform_edited.connect(self._on_object_transform_edited)
+        self.settings_panel.edit_image_requested.connect(self._open_image_editor)
+        self.settings_panel.reset_image_requested.connect(self._reset_object_image)
 
         self.calibration_panel = CalibrationPanel()
         self.calibration_panel.test_selected.connect(self._generate_calibration)
@@ -371,11 +375,33 @@ class MainWindow(QMainWindow):
 
         eff = effective_settings(obj, self.settings)
         self.settings_panel.btn_retrace.set_progress(5, "Tracing: Starting (5%)")
-        self._trace_worker = TraceWorker(obj.object_id, obj.source_path, eff, parent=self)
+        self._trace_worker = TraceWorker(
+            obj.object_id, obj.source_path, eff, rgb_override=obj.edited_rgb, parent=self
+        )
         self._trace_worker.progress.connect(self.settings_panel.btn_retrace.set_progress)
         self._trace_worker.finished_trace.connect(self._on_trace_finished)
         self._trace_worker.failed.connect(self._on_trace_failed)
         self._trace_worker.start()
+
+    def _open_image_editor(self) -> None:
+        obj = self._selected_object()
+        if obj is None or not obj.is_raster:
+            return
+        base_rgb     = obj.edited_rgb if obj.edited_rgb is not None else _load_rgb_array(obj.source_path)
+        quick_colors = [lyr.hex_color for lyr in obj.raw_layers]
+        dlg          = ImageEditorDialog(base_rgb, quick_colors=quick_colors, parent=self)
+        if dlg.exec() == ImageEditorDialog.Accepted:
+            obj.edited_rgb = dlg.result_rgb()
+            self._refresh_object_sidebar()
+            self._start_trace_worker(obj, center_on_finish=False)
+
+    def _reset_object_image(self) -> None:
+        obj = self._selected_object()
+        if obj is None or obj.edited_rgb is None:
+            return
+        obj.edited_rgb = None
+        self._refresh_object_sidebar()
+        self._start_trace_worker(obj, center_on_finish=False)
 
     def _on_trace_finished(self, obj_id: int, raw_layers: list, cbn_doc: object) -> None:
         obj = self._find_object(obj_id)

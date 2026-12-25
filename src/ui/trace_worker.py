@@ -64,11 +64,12 @@ class TraceWorker(QThread):
     finished_trace = Signal(int, list, object)
     failed         = Signal(int, str)
 
-    def __init__(self, obj_id: int, path: str, settings: PlotterSettings, parent=None):
+    def __init__(self, obj_id: int, path: str, settings: PlotterSettings, rgb_override=None, parent=None):
         super().__init__(parent)
-        self._obj_id   = obj_id
-        self._path     = path
-        self._settings = settings
+        self._obj_id       = obj_id
+        self._path         = path
+        self._settings     = settings
+        self._rgb_override = rgb_override
 
     def run(self) -> None:
         try:
@@ -80,7 +81,12 @@ class TraceWorker(QThread):
                 self.finished_trace.emit(self._obj_id, layers, None)
                 return
 
-            layers = trace_raster_image(self._path, self._settings, progress_cb=self.progress.emit)
+            layers = trace_raster_image(
+                self._path,
+                self._settings,
+                progress_cb=self.progress.emit,
+                rgb_override=self._rgb_override,
+            )
             self.finished_trace.emit(self._obj_id, layers, None)
         except Exception as exc:
             self.failed.emit(self._obj_id, str(exc))

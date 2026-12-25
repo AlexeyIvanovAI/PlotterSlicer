@@ -109,10 +109,11 @@ def trace_raster_image(
     image_path: str,
     settings: PlotterSettings,
     progress_cb: Optional[Callable[[int, str], None]] = None,
+    rgb_override: Optional[np.ndarray] = None,
 ) -> List[ColourLayer]:
     """Execute all enabled stackable passes in order and return ColourLayers (ink/shadows last)."""
     _emit(progress_cb, 8, "Tracing: Loading image (8%)")
-    rgb = _load_rgb_array(image_path)
+    rgb = np.ascontiguousarray(rgb_override.copy(), dtype=np.uint8) if rgb_override is not None else _load_rgb_array(image_path)
 
     active_steps = sum([
         bool(settings.pass_neural_ink),

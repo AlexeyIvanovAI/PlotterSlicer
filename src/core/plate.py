@@ -30,6 +30,7 @@ class BedObject:
     visible:            bool                 = True
     raw_layers:         List[ColourLayer]    = field(default_factory=list)
     cbn_doc:            Optional[Any]        = None
+    edited_rgb:         Optional[Any]        = None
     settings_overrides: Dict[str, Any]       = field(default_factory=dict)
 
 
