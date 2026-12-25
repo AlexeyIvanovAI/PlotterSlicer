@@ -66,6 +66,7 @@ class PlotterSettings:
     hatch_spacing_mm:           float = 1.5
     hatch_angle_deg:            float = 45.0
     shading_inset_mm:           float = 0.6
+    shading_density_scale:      float = 1.0
     vary_angle_by_region:       bool  = False
     squiggle_amp_mm:            float = 0.0
     squiggle_freq:              float = 0.0

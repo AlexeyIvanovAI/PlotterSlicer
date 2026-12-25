@@ -25,27 +25,27 @@ def measure_mask_luminance(raw_gray: np.ndarray, mask: np.ndarray) -> float:
 
 
 def apply_luminance_density(layer: ColourLayer) -> None:
-    """Map layer mean_luminance to realistic pen-plotter fill density and disable white fills."""
+    """Map layer mean_luminance to airy, readable pen-plotter spacing and disable white fills."""
     lum = layer.effective_luminance()
-    if lum >= 0.85:
+    if lum >= 0.82:
         layer.shading_enabled = False
         return
 
     layer.shading_enabled = True
     if lum < 0.22:
         layer.shading_mode = SHADING_CROSS
-        layer.spacing_mm   = 0.50
+        layer.spacing_mm   = 1.15
         return
     if lum < 0.45:
         layer.shading_mode = SHADING_SERPENTINE
-        layer.spacing_mm   = 0.90
+        layer.spacing_mm   = 1.45
         return
     if lum < 0.70:
         layer.shading_mode = SHADING_SERPENTINE
-        layer.spacing_mm   = 1.60
+        layer.spacing_mm   = 2.20
         return
     layer.shading_mode = SHADING_SERPENTINE
-    layer.spacing_mm   = 2.40
+    layer.spacing_mm   = 3.20
 
 
 def _smooth_contour_pts(cnt: np.ndarray, eps: float) -> List[Point2D]:
@@ -74,10 +74,10 @@ def _extract_black_holes(
     return holes, hole_cnts
 
 
-def extract_deep_blacks_layer(
+def extract_deep_blacks_layer_and_mask(
     rgb: np.ndarray, settings: PlotterSettings, start_rid: int = 1
-) -> Optional[ColourLayer]:
-    """Extract pitch-black pixels (< black_fill_cutoff) into a dense cross-hatched fill layer."""
+) -> Tuple[Optional[ColourLayer], Optional[np.ndarray]]:
+    """Extract pitch-black pixels (< black_fill_cutoff) into a cross-hatch layer + mask."""
     from src.vision.cel_color import _region_pole
 
     raw_gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
@@ -89,15 +89,15 @@ def extract_deep_blacks_layer(
     mask   = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
     mask   = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
     if int(mask.sum()) == 0:
-        return None
+        return None, None
 
     contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
     if not contours or hierarchy is None:
-        return None
+        return None, None
 
     hier     = hierarchy[0]
     min_area = max(25.0, float(settings.raster_min_area_px) * 0.4)
-    min_hole = max(10.0, min_area * 0.25)
+    min_hole = 8.0
     eps      = max(0.8, float(settings.raster_simplify_eps))
     regions: List[FilledRegion] = []
     rid      = start_rid
@@ -113,17 +113,26 @@ def extract_deep_blacks_layer(
         rid += 1
 
     if not regions:
-        return None
+        return None, None
 
-    return ColourLayer(
+    layer = ColourLayer(
         name="Deep Blacks (Filled)",
         hex_color="#111111",
         enabled=True,
         shading_enabled=True,
         shading_mode=SHADING_CROSS,
-        spacing_mm=0.50,
+        spacing_mm=1.15,
         angle_deg=45.0,
         draw_outlines=False,
         mean_luminance=measure_mask_luminance(raw_gray, mask),
         regions=regions,
     )
+    return layer, mask
+
+
+def extract_deep_blacks_layer(
+    rgb: np.ndarray, settings: PlotterSettings, start_rid: int = 1
+) -> Optional[ColourLayer]:
+    """Convenience wrapper returning only the Deep Blacks ColourLayer."""
+    layer, _ = extract_deep_blacks_layer_and_mask(rgb, settings, start_rid=start_rid)
+    return layer

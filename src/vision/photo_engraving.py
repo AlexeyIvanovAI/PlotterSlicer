@@ -24,12 +24,12 @@ from src.vision.potrace_vectorizer import _rescale_polylines, is_potrace_availab
 
 # (label, spacing_mm, angle_deg) ordered light -> deepest black
 _LEVEL_PRESETS: List[Tuple[str, float, float]] = [
-    ("Light Shadows", 2.40, 45.0),
-    ("Midtones",      1.70, 135.0),
-    ("Dark Tones",    1.10, 0.0),
-    ("Deep Blacks",   0.65, 90.0),
-    ("Extra Deep",    0.50, 22.5),
-    ("Ultra Black",   0.40, 112.5),
+    ("Light Shadows", 3.20, 45.0),
+    ("Midtones",      2.20, 135.0),
+    ("Dark Tones",    1.45, 0.0),
+    ("Deep Blacks",   1.15, 90.0),
+    ("Extra Deep",    0.95, 22.5),
+    ("Ultra Black",   0.85, 112.5),
 ]
 
 
@@ -78,8 +78,8 @@ def _band_mask_to_regions(
     hier = hierarchy[0]
     out: List[FilledRegion] = []
     rid  = start_rid
-    # Keep small bright eye catchlight holes intact inside dark pupils.
-    min_hole = max(12.0, min_area * 0.25)
+    # Keep small bright eye rings & catchlight holes intact inside dark fur.
+    min_hole = 8.0
 
     for idx in range(len(contours)):
         if hier[idx][3] != -1: continue
@@ -158,17 +158,20 @@ def _extract_xdog_detail_layer(
 
 
 def extract_photo_engraving_layers(
-    rgb: np.ndarray, settings: PlotterSettings
+    rgb: np.ndarray,
+    settings: PlotterSettings,
+    exclude_mask: Optional[np.ndarray] = None,
 ) -> List[ColourLayer]:
     """Extract cumulative multi-angle cross-hatch bands + optional XDoG detail lines."""
     from src.vision.luminance import apply_luminance_density, measure_mask_luminance
 
-    raw_gray  = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    gray      = _preprocess_photo_gray(rgb)
-    n_levels  = max(2, min(6, int(settings.photo_levels)))
-    white_cap = min(216, max(120, int(settings.raster_white_threshold) - 20))
-    dark_min  = 52
-    cutoffs   = np.linspace(float(white_cap), float(dark_min), n_levels)
+    raw_gray    = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    gray        = _preprocess_photo_gray(rgb)
+    n_levels    = max(2, min(6, int(settings.photo_levels)))
+    white_cap   = min(216, max(120, int(settings.raster_white_threshold) - 20))
+    dark_min    = 52
+    cutoffs     = np.linspace(float(white_cap), float(dark_min), n_levels)
+    not_exclude = cv2.bitwise_not(exclude_mask) if exclude_mask is not None else None
 
     kernel   = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     min_area = max(35.0, float(settings.raster_min_area_px) * 0.6)
@@ -182,6 +185,8 @@ def extract_photo_engraving_layers(
         mask = (gray < thr).astype(np.uint8) * 255
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        if not_exclude is not None:
+            mask = cv2.bitwise_and(mask, not_exclude)
 
         regions, next_rid = _band_mask_to_regions(mask, min_area, eps, next_rid)
         if not regions:
@@ -192,6 +197,8 @@ def extract_photo_engraving_layers(
             slice_mask = ((gray < thr) & (gray >= float(cutoffs[idx + 1]))).astype(np.uint8) * 255
         else:
             slice_mask = mask
+        if not_exclude is not None:
+            slice_mask = cv2.bitwise_and(slice_mask, not_exclude)
         mean_lum = measure_mask_luminance(raw_gray, slice_mask if int(slice_mask.sum()) > 0 else mask)
 
         label, sp_mm, ang_deg = _LEVEL_PRESETS[idx]

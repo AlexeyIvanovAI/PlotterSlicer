@@ -253,13 +253,16 @@ def generate_layer_hatches(
 
     inset_mm = max(0.0, float(settings.shading_inset_mm))
     if layer.spacing_mm is not None and layer.spacing_mm > 0.0:
-        spacing_mm = max(0.2, float(layer.spacing_mm))
+        spacing_mm = float(layer.spacing_mm)
     else:
-        spacing_mm = max(0.25, float(settings.hatch_spacing_mm) * max(0.3, float(layer.spacing_scale)))
+        spacing_mm = float(settings.hatch_spacing_mm) * max(0.3, float(layer.spacing_scale))
+
+    density_scale = max(0.5, min(1.5, float(settings.shading_density_scale)))
+    spacing_mm    = max(0.55, spacing_mm / density_scale)
 
     if mode == SHADING_SOLID:
         mode       = SHADING_SERPENTINE
-        spacing_mm = min(spacing_mm, 0.35)
+        spacing_mm = min(spacing_mm, 0.55)
 
     base_angle    = float(layer.angle_deg) if layer.angle_deg is not None else float(settings.hatch_angle_deg)
     angle_offsets = (0.0, 35.0, -35.0, 70.0)

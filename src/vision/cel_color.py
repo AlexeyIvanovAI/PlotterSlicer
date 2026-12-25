@@ -64,7 +64,7 @@ def _extract_holes(
     while child != -1:
         nxt_child = hier[child][0]
         area      = cv2.contourArea(contours[child])
-        hole_pts  = _contour_to_points(contours[child], eps) if area >= min_area * 0.5 else []
+        hole_pts  = _contour_to_points(contours[child], eps) if area >= 8.0 else []
         if len(hole_pts) >= 4:
             holes.append(hole_pts)
             hole_cnts.append(contours[child])
@@ -187,6 +187,7 @@ def extract_cel_color_layers(
     settings: PlotterSettings,
     keep_outlines: bool = False,
     ink_mask: Optional[np.ndarray] = None,
+    exclude_mask: Optional[np.ndarray] = None,
 ) -> List[ColourLayer]:
     """Extract colour (CIELAB) or tonal (luminance-first) shading layers with ink-wall separation."""
     raw_gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
@@ -199,9 +200,10 @@ def extract_cel_color_layers(
     else:
         labels_2d, centers_rgb = _cluster_chroma_cielab(rgb, settings, k)
 
-    kernel    = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-    white_lim = float(settings.raster_white_threshold) / 255.0
-    not_wall  = cv2.bitwise_not(cv2.dilate(ink_mask, np.ones((3, 3), np.uint8), iterations=1)) if ink_mask is not None else None
+    kernel      = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    white_lim   = float(settings.raster_white_threshold) / 255.0
+    not_wall    = cv2.bitwise_not(cv2.dilate(ink_mask, np.ones((3, 3), np.uint8), iterations=1)) if ink_mask is not None else None
+    not_exclude = cv2.bitwise_not(exclude_mask) if exclude_mask is not None else None
 
     layers: List[ColourLayer] = []
     next_rid = 1
@@ -215,6 +217,8 @@ def extract_cel_color_layers(
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
         if not_wall is not None:
             mask = cv2.bitwise_and(mask, not_wall)
+        if not_exclude is not None:
+            mask = cv2.bitwise_and(mask, not_exclude)
 
         layer, next_rid = _mask_to_layer(mask, raw_gray, rgb_t, settings, keep_outlines=keep_outlines, start_rid=next_rid)
         if layer is not None:

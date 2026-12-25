@@ -155,27 +155,29 @@ def trace_raster_image(
         ink_mask = _merge_mask(ink_mask, mask)
         done += 1
 
+    black_mask: Optional[np.ndarray] = None
+    black_lyr:  Optional[ColourLayer] = None
+    if settings.force_solid_blacks:
+        from src.vision.luminance import extract_deep_blacks_layer_and_mask
+        pct = int(10 + done * step_span)
+        _emit(progress_cb, pct, f"Tracing: Deep Blacks ({pct}%)")
+        black_lyr, black_mask = extract_deep_blacks_layer_and_mask(rgb, settings)
+        done += 1
+
     if settings.pass_photo_engraving:
         from src.vision.photo_engraving import extract_photo_engraving_layers
         pct = int(10 + done * step_span)
         _emit(progress_cb, pct, f"Tracing: Photo Engraving ({pct}%)")
-        color_layers.extend(extract_photo_engraving_layers(rgb, settings))
-        done += 1
-
-    if settings.force_solid_blacks:
-        from src.vision.luminance import extract_deep_blacks_layer
-        pct = int(10 + done * step_span)
-        _emit(progress_cb, pct, f"Tracing: Deep Blacks ({pct}%)")
-        black_lyr = extract_deep_blacks_layer(rgb, settings)
-        if black_lyr is not None:
-            color_layers.append(black_lyr)
+        color_layers.extend(extract_photo_engraving_layers(rgb, settings, exclude_mask=black_mask))
         done += 1
 
     if settings.pass_color_regions or settings.pass_cbn_labels:
         pct = int(10 + done * step_span)
         _emit(progress_cb, pct, f"Tracing: Colour Regions ({pct}%)")
         keep_outlines = not bool(ink_layers)
-        extracted     = extract_cel_color_layers(rgb, settings, keep_outlines=keep_outlines, ink_mask=ink_mask)
+        extracted     = extract_cel_color_layers(
+            rgb, settings, keep_outlines=keep_outlines, ink_mask=ink_mask, exclude_mask=black_mask
+        )
         if settings.pass_color_regions:
             color_layers.extend(extracted)
         done += 1
@@ -184,6 +186,9 @@ def trace_raster_image(
             _emit(progress_cb, pct, f"Tracing: CBN Labels ({pct}%)")
             label_layers.append(_build_cbn_label_layer(extracted, rgb.shape[:2]))
             done += 1
+
+    if black_lyr is not None:
+        color_layers.append(black_lyr)
 
     _emit(progress_cb, 100, "Done (100%)")
     return color_layers + label_layers + ink_layers

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QLabel,
     QListWidget,
     QListWidgetItem,
     QPushButton,
@@ -416,6 +417,14 @@ class SettingsPanel(QWidget):
         self.chk_auto_bw.toggled.connect(self.auto_bw_toggled.emit)
         vbox.addWidget(self.chk_auto_bw)
 
+        dens_row = QHBoxLayout()
+        self.lbl_density    = QLabel(f"Shading Density: {self._settings.shading_density_scale:.2f}x")
+        self.density_slider = self._slider(50, 150, int(round(self._settings.shading_density_scale * 100)))
+        self.density_slider.valueChanged.connect(self._on_density_slider_changed)
+        dens_row.addWidget(self.lbl_density)
+        dens_row.addWidget(self.density_slider)
+        vbox.addLayout(dens_row)
+
         self.chk_plot_numbers = QCheckBox("Plot Numbers (Colouring Page)")
         self.chk_plot_numbers.setChecked(self._settings.plot_region_numbers)
         self.chk_plot_numbers.toggled.connect(self.plot_numbers_toggled.emit)
@@ -546,6 +555,7 @@ class SettingsPanel(QWidget):
         s.hatch_spacing_mm         = self.hatch_spacing.value()
         s.hatch_angle_deg          = self.hatch_angle.value()
         s.shading_inset_mm         = self.shading_inset.value()
+        s.shading_density_scale    = self.density_slider.value() / 100.0
         s.vary_angle_by_region     = self.chk_vary_angle.isChecked()
         s.cross_hatch              = s.shading_mode == SHADING_CROSS
         s.pass_neural_ink          = self.chk_pass_neural.isChecked()
@@ -804,6 +814,12 @@ class SettingsPanel(QWidget):
     def _on_save_pen_clicked(self) -> None:
         self.sync_to_settings()
         self.save_pen_settings_requested.emit()
+
+    def _on_density_slider_changed(self, value: int) -> None:
+        scale = value / 100.0
+        self.lbl_density.setText(f"Shading Density: {scale:.2f}x")
+        self.sync_to_settings()
+        self.settings_changed.emit()
 
     def _on_photo_or_bw_toggled(self, checked: bool) -> None:
         if checked:
