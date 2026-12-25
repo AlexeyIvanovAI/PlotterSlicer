@@ -1,8 +1,8 @@
 # @author Alexey Ivanov
-"""Interactive 2D bed preview canvas with draggable/resizable artwork, boundary, and CBN hit-testing."""
+"""Interactive 2D bed canvas supporting multi-object selection, dragging, scaling, and CBN clicks."""
 
 import math
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QMouseEvent, QPainter, QPainterPath, QPen, QWheelEvent
@@ -15,9 +15,10 @@ from src.core.settings import PlotJob, PlotterSettings, Point2D
 class BedCanvas(QGraphicsView):
     """Zoomable, pannable 2D bed canvas supporting Prepare layout editing and Sliced preview."""
 
-    region_clicked   = Signal(int)
-    artwork_moved    = Signal(float, float)
-    artwork_scaled   = Signal(float, float, float)
+    object_selected  = Signal(int)
+    region_clicked   = Signal(int, int)
+    artwork_moved    = Signal(int, float, float)
+    artwork_scaled   = Signal(int, float, float, float)
     boundary_changed = Signal(float, float, float, float)
 
     def __init__(self, parent=None):
@@ -35,10 +36,15 @@ class BedCanvas(QGraphicsView):
         self._prepare_mode   = True
         self._last_job:      Optional[PlotJob]         = None
         self._last_settings: Optional[PlotterSettings] = None
-        self._cbn_hits:      List[Tuple[int, Polygon]] = []
+
+        self._obj_bounds:      Dict[int, Tuple[float, float, float, float]] = {}
+        self._obj_locked:      Dict[int, bool]                              = {}
+        self._selected_obj_id: Optional[int]                                = None
+        self._cbn_hits:        List[Tuple[int, int, Polygon]]               = []
 
         self._press_pos:      Optional[QPoint]                 = None
         self._drag_mode:      Optional[str]                    = None
+        self._drag_obj_id:    Optional[int]                    = None
         self._drag_moved:     bool                             = False
         self._drag_start_bed: Point2D                          = (0.0, 0.0)
         self._drag_anchor:    Point2D                          = (0.0, 0.0)
@@ -50,16 +56,26 @@ class BedCanvas(QGraphicsView):
         if self._last_settings is not None:
             self.render_job(self._last_job, self._last_settings, fit=False)
 
-    def set_cbn_hit_polys(self, hit_polys: List[Tuple[int, List[Point2D], List[List[Point2D]]]]) -> None:
-        hits: List[Tuple[int, Polygon]] = []
-        for rid, ext, holes in hit_polys:
+    def set_plate_objects(
+        self,
+        obj_bounds: Dict[int, Tuple[float, float, float, float]],
+        selected_id: Optional[int],
+        obj_locked: Dict[int, bool],
+    ) -> None:
+        self._obj_bounds      = dict(obj_bounds)
+        self._selected_obj_id = selected_id
+        self._obj_locked      = dict(obj_locked)
+
+    def set_cbn_hit_polys(self, hit_polys: List[Tuple[int, int, List[Point2D], List[List[Point2D]]]]) -> None:
+        hits: List[Tuple[int, int, Polygon]] = []
+        for oid, rid, ext, holes in hit_polys:
             if len(ext) < 3: continue
             valid_holes = [h for h in holes if len(h) >= 3]
             poly        = Polygon(ext, valid_holes)
             if not poly.is_valid:
                 poly = poly.buffer(0)
             if not poly.is_empty:
-                hits.append((rid, poly))
+                hits.append((oid, rid, poly))
         self._cbn_hits = hits
 
     def _to_bed(self, pos: QPoint) -> Point2D:
@@ -86,16 +102,30 @@ class BedCanvas(QGraphicsView):
         in_inner = (rect[0] + tol) <= pt[0] <= (rect[2] - tol) and (rect[1] + tol) <= pt[1] <= (rect[3] - tol)
         return in_outer and not in_inner
 
+    def _hit_any_object(self, pt: Point2D) -> Optional[int]:
+        matches = []
+        for oid, r in self._obj_bounds.items():
+            if self._point_in_rect(pt, r):
+                area = max(1.0, (r[2] - r[0]) * (r[3] - r[1]))
+                matches.append((0 if oid == self._selected_obj_id else 1, area, oid))
+        if not matches: return None
+        matches.sort()
+        return matches[0][2]
+
     def _pick_drag_mode(self, pt: Point2D, s: PlotterSettings) -> Optional[str]:
         bx, by, bw, bh = s.boundary_rect()
         bnd_rect       = (bx, by, bx + bw, by + bh)
-        art_bounds     = self._last_job.bed_bounds if (self._last_job and self._last_job.bed_bounds) else None
 
-        if art_bounds is not None and not s.lock_image:
-            opp = self._corner_hit(pt, art_bounds)
+        sel_id   = self._selected_obj_id
+        sel_rect = self._obj_bounds.get(sel_id) if sel_id is not None else None
+        sel_lock = self._obj_locked.get(sel_id, False) if sel_id is not None else False
+
+        if sel_rect is not None and not sel_lock:
+            opp = self._corner_hit(pt, sel_rect)
             if opp is not None:
+                self._drag_obj_id   = sel_id
                 self._drag_anchor   = opp
-                self._orig_art_rect = art_bounds
+                self._orig_art_rect = sel_rect
                 return "scale_art"
 
         if not s.lock_boundary:
@@ -105,11 +135,18 @@ class BedCanvas(QGraphicsView):
                 self._orig_bnd_rect = (bx, by, bw, bh)
                 return "resize_bound"
 
-        if art_bounds is not None and not s.lock_image and self._point_in_rect(pt, art_bounds):
-            self._orig_art_rect = art_bounds
-            return "move_art"
+        hit_oid = self._hit_any_object(pt)
+        if hit_oid is not None:
+            if hit_oid != self._selected_obj_id:
+                self._selected_obj_id = hit_oid
+                self.object_selected.emit(hit_oid)
+            if not self._obj_locked.get(hit_oid, False):
+                self._drag_obj_id   = hit_oid
+                self._orig_art_rect = self._obj_bounds[hit_oid]
+                return "move_art"
+            return None
 
-        if not s.lock_boundary and (self._near_rect_border(pt, bnd_rect) or (s.lock_image and self._point_in_rect(pt, bnd_rect))):
+        if not s.lock_boundary and self._near_rect_border(pt, bnd_rect):
             self._orig_bnd_rect = (bx, by, bw, bh)
             return "move_bound"
 
@@ -137,11 +174,11 @@ class BedCanvas(QGraphicsView):
         if not self._drag_moved and (event.pos() - self._press_pos).manhattanLength() <= 4:
             return
         self._drag_moved = True
-        pt = self._to_bed(event.pos())
-        self._apply_drag(pt)
+        self._apply_drag(self._to_bed(event.pos()))
         event.accept()
 
     def _scale_art_drag(self, pt: Point2D) -> None:
+        if self._drag_obj_id is None: return
         ax, ay             = self._drag_anchor
         ox0, oy0, ox1, oy1 = self._orig_art_rect
         old_diag           = max(1.0, math.hypot(ox1 - ox0, oy1 - oy0))
@@ -154,7 +191,7 @@ class BedCanvas(QGraphicsView):
         hw                 = (ox1 - ox0) * factor / 2.0
         hh                 = (oy1 - oy0) * factor / 2.0
         self._orig_art_rect = (new_cx - hw, new_cy - hh, new_cx + hw, new_cy + hh)
-        self.artwork_scaled.emit(factor, new_cx, new_cy)
+        self.artwork_scaled.emit(self._drag_obj_id, factor, new_cx, new_cy)
 
     def _apply_drag(self, pt: Point2D) -> None:
         s = self._last_settings
@@ -162,9 +199,9 @@ class BedCanvas(QGraphicsView):
         dx = pt[0] - self._drag_start_bed[0]
         dy = pt[1] - self._drag_start_bed[1]
 
-        if self._drag_mode == "move_art":
+        if self._drag_mode == "move_art" and self._drag_obj_id is not None:
             self._drag_start_bed = pt
-            self.artwork_moved.emit(dx, dy)
+            self.artwork_moved.emit(self._drag_obj_id, dx, dy)
             return
         if self._drag_mode == "scale_art":
             self._scale_art_drag(pt)
@@ -184,8 +221,9 @@ class BedCanvas(QGraphicsView):
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         was_drag = self._drag_mode is not None
         moved    = self._drag_moved
-        self._drag_mode  = None
-        self._drag_moved = False
+        self._drag_mode   = None
+        self._drag_obj_id = None
+        self._drag_moved  = False
         if not was_drag:
             super().mouseReleaseEvent(event)
         else:
@@ -200,10 +238,10 @@ class BedCanvas(QGraphicsView):
 
         bx, by  = self._to_bed(event.pos())
         pt      = Point(bx, by)
-        matches = [(poly.area, rid) for rid, poly in self._cbn_hits if poly.contains(pt)]
+        matches = [(poly.area, oid, rid) for oid, rid, poly in self._cbn_hits if poly.contains(pt)]
         if matches:
             matches.sort(key=lambda item: item[0])
-            self.region_clicked.emit(matches[0][1])
+            self.region_clicked.emit(matches[0][1], matches[0][2])
 
     def set_show_travel(self, show: bool) -> None:
         self._show_travel = show
@@ -256,6 +294,16 @@ class BedCanvas(QGraphicsView):
         self._scene.addLine(0.0, bh, 15.0, bh, QPen(QColor("#D94A4A"), 1.0))
         self._scene.addLine(0.0, bh, 0.0, bh - 15.0, QPen(QColor("#3CA35B"), 1.0))
 
+    def _draw_object_boxes(self, bh: float) -> None:
+        for oid, rect in self._obj_bounds.items():
+            ax0, ay0, ax1, ay1 = rect
+            is_sel = oid == self._selected_obj_id
+            col    = "#E67E22" if is_sel else "#94A3B8"
+            width  = 0.7 if is_sel else 0.4
+            self._scene.addRect(QRectF(ax0, bh - ay1, ax1 - ax0, ay1 - ay0), QPen(QColor(col), width, Qt.DashLine))
+            if is_sel and not self._obj_locked.get(oid, False):
+                self._draw_corner_handles(rect, bh, "#E67E22")
+
     def render_job(
         self, job: Optional[PlotJob], settings: PlotterSettings, fit: bool = False
     ) -> None:
@@ -267,8 +315,7 @@ class BedCanvas(QGraphicsView):
         self._draw_bed_grid(bw, bh)
 
         bx, by, p_w, p_h = settings.boundary_rect()
-        guide_pen = QPen(QColor("#4FA3D1"), 0.65, Qt.DashLine)
-        self._scene.addRect(QRectF(bx, bh - (by + p_h), p_w, p_h), guide_pen)
+        self._scene.addRect(QRectF(bx, bh - (by + p_h), p_w, p_h), QPen(QColor("#4FA3D1"), 0.65, Qt.DashLine))
         if self._prepare_mode and not settings.lock_boundary:
             self._draw_corner_handles((bx, by, bx + p_w, by + p_h), bh, "#4FA3D1")
 
@@ -307,11 +354,8 @@ class BedCanvas(QGraphicsView):
                 self._scene.addPath(path, hatch_pen if poly.is_hatch else outline_pen)
                 prev_pt = self._to_scene(poly.points[-1][0], poly.points[-1][1], bh)
 
-        if self._prepare_mode and job.bed_bounds is not None and not job.source_path.startswith("calibration:"):
-            ax0, ay0, ax1, ay1 = job.bed_bounds
-            self._scene.addRect(QRectF(ax0, bh - ay1, ax1 - ax0, ay1 - ay0), QPen(QColor("#E67E22"), 0.65, Qt.DashLine))
-            if not settings.lock_image:
-                self._draw_corner_handles(job.bed_bounds, bh, "#E67E22")
+        if self._prepare_mode and not job.source_path.startswith("calibration:"):
+            self._draw_object_boxes(bh)
 
         if job.annotations:
             font = self.font()

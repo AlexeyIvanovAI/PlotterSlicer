@@ -170,8 +170,11 @@ def _extract_cluster_regions(
     return out
 
 
-def generate_cbn_document(rgb: np.ndarray, image_path: str, settings: PlotterSettings) -> CbnDocument:
+def generate_cbn_document(
+    rgb: np.ndarray, image_path: str, settings: PlotterSettings, progress_cb=None
+) -> CbnDocument:
     """Cluster image into 1..X clean regions, find visual centers, and extract optional line art."""
+    if progress_cb: progress_cb(20, "Tracing: Smoothing & LAB (20%)")
     h, w   = rgb.shape[:2]
     bgr    = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
     smooth = max(2, min(10, int(settings.raster_smoothing)))
@@ -181,6 +184,11 @@ def generate_cbn_document(rgb: np.ndarray, image_path: str, settings: PlotterSet
     x_count = recommend_color_count(lab) if settings.cbn_auto_colors else max(2, min(12, int(settings.cbn_color_count)))
     k_total = x_count + (1 if settings.raster_ignore_white else 0)
 
+    if progress_cb: progress_cb(40, "Tracing: Neural Ink (40%)")
+    line_art, ink_mask = extract_potrace_line_art_and_mask(rgb, settings) if is_potrace_available() else (None, None)
+    not_wall = cv2.bitwise_not(cv2.dilate(ink_mask, np.ones((3, 3), np.uint8), iterations=1)) if ink_mask is not None else None
+
+    if progress_cb: progress_cb(70, "Tracing: Colour Regions (70%)")
     pixels  = lab.reshape((-1, 3)).astype(np.float32)
     crit    = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 25, 1.0)
     _, labels, centers_lab = cv2.kmeans(pixels, k_total, None, crit, 3, cv2.KMEANS_PP_CENTERS)
@@ -189,7 +197,6 @@ def generate_cbn_document(rgb: np.ndarray, image_path: str, settings: PlotterSet
     centers_lab_u8 = np.clip(np.round(centers_lab), 0, 255).astype(np.uint8).reshape((1, k_total, 3))
     centers_rgb    = cv2.cvtColor(centers_lab_u8, cv2.COLOR_LAB2RGB).reshape((k_total, 3))
 
-    # Filter near-white cluster if ignore_white is enabled, then sort light to dark.
     clusters: List[Tuple[int, str, float]] = []
     white_lim = float(settings.raster_white_threshold)
     for cidx in range(k_total):
@@ -201,9 +208,6 @@ def generate_cbn_document(rgb: np.ndarray, image_path: str, settings: PlotterSet
 
     clusters.sort(key=lambda item: item[2], reverse=True)
     clusters = clusters[:x_count]
-
-    line_art, ink_mask = extract_potrace_line_art_and_mask(rgb, settings) if is_potrace_available() else (None, None)
-    not_wall = cv2.bitwise_not(cv2.dilate(ink_mask, np.ones((3, 3), np.uint8), iterations=1)) if ink_mask is not None else None
 
     palette: List[CbnPaletteEntry] = []
     regions: List[CbnRegion]       = []
@@ -223,6 +227,7 @@ def generate_cbn_document(rgb: np.ndarray, image_path: str, settings: PlotterSet
         regions.extend(extracted)
         next_rid += len(extracted)
 
+    if progress_cb: progress_cb(100, "Done (100%)")
     return CbnDocument(
         source_path=image_path,
         width=float(w),

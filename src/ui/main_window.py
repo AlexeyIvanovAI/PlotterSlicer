@@ -1,10 +1,11 @@
 # @author Alexey Ivanov
-"""Main OrcaSlicer-inspired Qt6 window with Slicer and Calibration top tabs."""
+"""Main OrcaSlicer-inspired Qt6 window with multi-object plate, Global/Objects sidebar, and TraceWorker."""
 
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Set
 
-from PySide6.QtGui import QAction, QColor
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QAction, QColor, QKeyEvent
 from PySide6.QtWidgets import (
     QColorDialog,
     QFileDialog,
@@ -15,41 +16,33 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QStackedWidget,
-    QTabBar,
     QToolBar,
     QVBoxLayout,
     QWidget,
 )
 
 from src.core.gcode import generate_gcode
-from src.core.optimizer import compute_bounds
+from src.core.plate import BedObject, build_plate_job, effective_settings, init_object_placement
 from src.core.settings import VECTORIZE_CBN, ColourLayer, PlotJob, PlotterSettings
 from src.core.time_estimator import estimate_gcode_time, format_duration
 from src.hardware.streamer import GCodeStreamer
 from src.slicer.calibration import generate_calibration_job
-from src.slicer.pipeline import load_raw_layers, prepare_layers, process_layers
 from src.ui.bed_canvas import BedCanvas
 from src.ui.calibration_tab import CalibrationPanel
 from src.ui.pen_swap_dialog import PenSwapDialog
 from src.ui.printer_panel import PrinterPanel
 from src.ui.settings_panel import SettingsPanel
 from src.ui.styles import DARK_STYLESHEET
-from src.vision.colour_by_number import (
-    CbnDocument,
-    CbnPaletteEntry,
-    build_cbn_job,
-    describe_hex_color,
-    generate_cbn_document,
-)
-from src.vision.raster_tracer import _load_rgb_array
+from src.ui.trace_worker import TraceWorker
+from src.vision.colour_by_number import CbnPaletteEntry, describe_hex_color
 from src.vision.svg_exporter import export_job_to_svg
 
 
 class MainWindow(QMainWindow):
-    """Top-level desktop window combining Slicer, Calibration, 2D canvas, and printer control."""
+    """Top-level desktop window combining multi-object Slicer, Calibration toggle, canvas, and printer."""
 
-    TAB_SLICER = 0
-    TAB_CALIBRATION = 1
+    PANEL_SLICER      = 0
+    PANEL_CALIBRATION = 1
 
     def __init__(self):
         super().__init__()
@@ -57,11 +50,13 @@ class MainWindow(QMainWindow):
         self.resize(1380, 880)
         self.setStyleSheet(DARK_STYLESHEET)
 
-        self.settings        = PlotterSettings()
-        self.source_path:     Optional[str]           = None
-        self.raw_layers:      List[ColourLayer]       = []
+        self.settings         = PlotterSettings()
+        self.objects:         List[BedObject]         = []
+        self.selected_obj_id: Optional[int]           = None
+        self._next_obj_id:    int                     = 1
+        self._pending_center: Set[int]                = set()
+        self._trace_worker:   Optional[TraceWorker]   = None
         self.slicer_job:      Optional[PlotJob]       = None
-        self.cbn_doc:         Optional[CbnDocument]   = None
         self.calibration_job: Optional[PlotJob]       = None
         self.streamer:        Optional[GCodeStreamer] = None
         self.is_sliced:       bool                    = False
@@ -78,7 +73,7 @@ class MainWindow(QMainWindow):
         tb.setMovable(False)
         self.addToolBar(tb)
 
-        act_open = QAction("Open SVG / Image", self)
+        act_open = QAction("Add SVG / Image", self)
         act_open.triggered.connect(self.open_file_dialog)
         tb.addAction(act_open)
 
@@ -92,29 +87,11 @@ class MainWindow(QMainWindow):
 
         tb.addSeparator()
 
-        self.act_lock_img = QAction("Lock Image", self)
-        self.act_lock_img.setCheckable(True)
-        self.act_lock_img.setChecked(self.settings.lock_image)
-        self.act_lock_img.toggled.connect(self._toggle_lock_image)
-        tb.addAction(self.act_lock_img)
-
-        self.act_lock_bnd = QAction("Lock Boundary", self)
-        self.act_lock_bnd.setCheckable(True)
-        self.act_lock_bnd.setChecked(self.settings.lock_boundary)
-        self.act_lock_bnd.toggled.connect(self._toggle_lock_boundary)
-        tb.addAction(self.act_lock_bnd)
-
-        act_center = QAction("Auto-Center", self)
-        act_center.triggered.connect(self.auto_center_artwork)
-        tb.addAction(act_center)
-
-        self.act_auto_center = QAction("Auto-Center on Load", self)
-        self.act_auto_center.setCheckable(True)
-        self.act_auto_center.setChecked(self.settings.auto_center)
-        self.act_auto_center.toggled.connect(lambda on: setattr(self.settings, "auto_center", on))
-        tb.addAction(self.act_auto_center)
-
-        tb.addSeparator()
+        self.act_calibration = QAction("Calibration", self)
+        self.act_calibration.setCheckable(True)
+        self.act_calibration.setChecked(False)
+        self.act_calibration.toggled.connect(self._on_calibration_toggled)
+        tb.addAction(self.act_calibration)
 
         self.act_travel = QAction("Show Travel Moves", self)
         self.act_travel.setCheckable(True)
@@ -143,18 +120,7 @@ class MainWindow(QMainWindow):
 
     def _build_layout(self) -> None:
         central = QWidget()
-        outer   = QVBoxLayout(central)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-
-        self.top_tabs = QTabBar()
-        self.top_tabs.addTab("Slicer")
-        self.top_tabs.addTab("Calibration")
-        self.top_tabs.currentChanged.connect(self._on_tab_changed)
-        outer.addWidget(self.top_tabs)
-
-        body   = QWidget()
-        layout = QHBoxLayout(body)
+        layout  = QHBoxLayout(central)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(6)
 
@@ -167,6 +133,15 @@ class MainWindow(QMainWindow):
         self.settings_panel.cbn_color_edit_requested.connect(self._on_cbn_color_edit)
         self.settings_panel.cbn_add_color_requested.connect(self._on_cbn_add_color)
         self.settings_panel.layer_color_edit_requested.connect(self._on_layer_color_edit)
+        self.settings_panel.add_object_requested.connect(self.open_file_dialog)
+        self.settings_panel.delete_object_requested.connect(self.delete_selected_object)
+        self.settings_panel.lock_object_toggled.connect(self._toggle_lock_image)
+        self.settings_panel.lock_boundary_toggled.connect(self._toggle_lock_boundary)
+        self.settings_panel.auto_center_image_requested.connect(self.auto_center_artwork)
+        self.settings_panel.auto_center_bound_requested.connect(self.auto_center_boundary)
+        self.settings_panel.object_selected.connect(self._select_object)
+        self.settings_panel.object_visibility_changed.connect(self._on_object_visibility)
+        self.settings_panel.object_transform_edited.connect(self._on_object_transform_edited)
 
         self.calibration_panel = CalibrationPanel()
         self.calibration_panel.test_selected.connect(self._generate_calibration)
@@ -178,9 +153,10 @@ class MainWindow(QMainWindow):
         self.left_stack = QStackedWidget()
         self.left_stack.addWidget(self.settings_panel)
         self.left_stack.addWidget(self.calibration_panel)
-        self.left_stack.setMaximumWidth(350)
+        self.left_stack.setMaximumWidth(360)
 
         self.canvas = BedCanvas()
+        self.canvas.object_selected.connect(self._select_object)
         self.canvas.region_clicked.connect(self._on_cbn_region_clicked)
         self.canvas.artwork_moved.connect(self._on_artwork_moved)
         self.canvas.artwork_scaled.connect(self._on_artwork_scaled)
@@ -196,51 +172,51 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.left_stack)
         layout.addWidget(self.canvas, 1)
         layout.addWidget(self.printer_panel)
-        outer.addWidget(body, 1)
         self.setCentralWidget(central)
 
     def _build_statusbar(self) -> None:
-        self.stats_label = QLabel("No file loaded.")
+        self.stats_label = QLabel("No objects on plate.")
         self.statusBar().addPermanentWidget(self.stats_label)
 
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key_Delete and not self._is_calibration_mode():
+            self.delete_selected_object()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    # ---- Mode & Object Helpers ----
+
     def _is_calibration_mode(self) -> bool:
-        return self.top_tabs.currentIndex() == self.TAB_CALIBRATION
+        return self.act_calibration.isChecked()
 
     def _active_job(self) -> Optional[PlotJob]:
         return self.calibration_job if self._is_calibration_mode() else self.slicer_job
 
-    def _on_tab_changed(self, index: int) -> None:
-        self.left_stack.setCurrentIndex(index)
-        if index == self.TAB_CALIBRATION:
+    def _selected_object(self) -> Optional[BedObject]:
+        if self.selected_obj_id is None: return None
+        return next((o for o in self.objects if o.object_id == self.selected_obj_id), None)
+
+    def _find_object(self, obj_id: int) -> Optional[BedObject]:
+        return next((o for o in self.objects if o.object_id == obj_id), None)
+
+    def _on_calibration_toggled(self, active: bool) -> None:
+        self.left_stack.setCurrentIndex(self.PANEL_CALIBRATION if active else self.PANEL_SLICER)
+        if active:
             self.canvas.set_prepare_mode(False)
             self._generate_calibration(self.calibration_panel.current_test_key())
-        else:
-            self.canvas.set_prepare_mode(not self.is_sliced)
-            self.canvas.render_job(self.slicer_job, self.settings, fit=False)
-            self._update_stats()
+            return
+        self.canvas.set_prepare_mode(not self.is_sliced)
+        self.canvas.render_job(self.slicer_job, self.settings, fit=False)
+        self._update_stats()
 
     def _generate_calibration(self, test_key: str) -> None:
         self.settings_panel.sync_to_settings()
         speeds = self.calibration_panel.selected_speeds()
-        self.calibration_job = generate_calibration_job(
-            test_key, self.settings, speeds=speeds
-        )
+        self.calibration_job = generate_calibration_job(test_key, self.settings, speeds=speeds)
         if self._is_calibration_mode():
             self.canvas.render_job(self.calibration_job, self.settings, fit=True)
             self._update_stats()
-
-    # ---------------------------------------------------------------- File I/O
-
-    def open_file_dialog(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Open Vector or Raster File",
-            str(Path.home() / "Desktop"),
-            "Supported Files (*.svg *.png *.jpg *.jpeg *.bmp *.webp);;SVG (*.svg);;Images (*.png *.jpg *.jpeg)",
-        )
-        if path:
-            self.top_tabs.setCurrentIndex(self.TAB_SLICER)
-            self.load_file(path)
 
     def _set_slice_state(self, sliced: bool) -> None:
         self.is_sliced = sliced
@@ -253,60 +229,104 @@ class MainWindow(QMainWindow):
             self.mode_badge.setText(" PREPARE (Unsliced) ")
             self.mode_badge.setStyleSheet("color: #F59E0B; font-weight: bold; padding-left: 6px;")
 
+    def _refresh_object_sidebar(self) -> None:
+        self.settings_panel.populate_objects(self.objects, self.selected_obj_id)
+        obj = self._selected_object()
+        self.settings_panel.set_object_transform_readout(obj)
+        if obj is not None and obj.cbn_doc is not None:
+            self.settings_panel.populate_cbn_palette(obj.cbn_doc.palette)
+        else:
+            self.settings_panel.populate_cbn_palette([])
+        self.settings_panel.populate_layers(obj.raw_layers if obj is not None else [])
+
+    def _rebuild_plate(self, slice_mode: bool = False, fit: bool = False) -> None:
+        self._set_slice_state(slice_mode)
+        if not self.objects:
+            self.slicer_job = None
+            self.canvas.set_plate_objects({}, None, {})
+            self.canvas.set_cbn_hit_polys([])
+            if not self._is_calibration_mode():
+                self.canvas.render_job(None, self.settings, fit=fit)
+                self._update_stats()
+            return
+
+        job, obj_bounds, hits = build_plate_job(self.objects, self.settings, slice_mode=slice_mode)
+        self.slicer_job       = job
+        lock_map              = {o.object_id: o.locked for o in self.objects}
+        self.canvas.set_plate_objects(obj_bounds, self.selected_obj_id, lock_map)
+        self.canvas.set_cbn_hit_polys(hits)
+        if not self._is_calibration_mode():
+            self.canvas.render_job(self.slicer_job, self.settings, fit=fit)
+            self._update_stats()
+
+    # ---- Object Placement & Boundary Controls ----
+
     def _toggle_lock_image(self, locked: bool) -> None:
         self.settings.lock_image = locked
-        if not self._is_calibration_mode():
-            self.canvas.render_job(self.slicer_job, self.settings, fit=False)
+        obj = self._selected_object()
+        if obj is not None:
+            obj.locked = locked
+            self._refresh_object_sidebar()
+            self._rebuild_plate(slice_mode=False, fit=False)
 
     def _toggle_lock_boundary(self, locked: bool) -> None:
         self.settings.lock_boundary = locked
         if not self._is_calibration_mode():
             self.canvas.render_job(self.slicer_job, self.settings, fit=False)
 
-    def _init_artwork_placement(self) -> None:
-        bcx, bcy = self.settings.boundary_center()
-        if self.cbn_doc is not None:
-            _bx, _by, bw, bh = self.settings.boundary_rect()
-            avail_h = bh - (14.0 if self.settings.cbn_include_legend else 0.0)
-            scale   = min(bw / max(self.cbn_doc.width, 1.0), max(20.0, avail_h) / max(self.cbn_doc.height, 1.0))
-            self.settings.art_scale_override = scale
-            self.settings.art_center_x_mm    = bcx
-            self.settings.art_center_y_mm    = bcy + (7.0 if self.settings.cbn_include_legend else 0.0)
-            return
-
-        bounds = compute_bounds(self.raw_layers)
-        if bounds is None:
-            self.settings.art_scale_override = None
-            self.settings.art_center_x_mm    = bcx
-            self.settings.art_center_y_mm    = bcy
-            return
-        _bx, _by, bw, bh = self.settings.boundary_rect()
-        src_w = max(bounds[2] - bounds[0], 1e-6)
-        src_h = max(bounds[3] - bounds[1], 1e-6)
-        self.settings.art_scale_override = min(bw / src_w, bh / src_h)
-        self.settings.art_center_x_mm    = bcx
-        self.settings.art_center_y_mm    = bcy
-
     def auto_center_artwork(self) -> None:
-        if self.source_path is None: return
-        self._init_artwork_placement()
-        self.reslice_current()
+        obj = self._selected_object()
+        if obj is None: return
+        init_object_placement(obj, self.settings)
+        self._refresh_object_sidebar()
+        self._rebuild_plate(slice_mode=False, fit=False)
 
-    def _on_artwork_moved(self, dx: float, dy: float) -> None:
-        if self.settings.art_center_x_mm is None or self.settings.art_center_y_mm is None:
-            self._init_artwork_placement()
-        self.settings.art_center_x_mm = (self.settings.art_center_x_mm or 100.0) + dx
-        self.settings.art_center_y_mm = (self.settings.art_center_y_mm or 100.0) + dy
-        self.reslice_current()
+    def auto_center_boundary(self) -> None:
+        self.settings_panel.sync_to_settings()
+        _bx, _by, bw, bh = self.settings.boundary_rect()
+        self.settings.bound_x_mm = max(0.0, (self.settings.bed_width_mm - bw) / 2.0)
+        self.settings.bound_y_mm = max(0.0, (self.settings.bed_height_mm - bh) / 2.0)
+        self._set_slice_state(False)
+        if not self._is_calibration_mode():
+            self.canvas.render_job(self.slicer_job, self.settings, fit=False)
+            self._update_stats()
 
-    def _on_artwork_scaled(self, factor: float, new_cx: float, new_cy: float) -> None:
-        if self.settings.art_scale_override is None:
-            self._init_artwork_placement()
-        cur_scale = self.settings.art_scale_override or 1.0
-        self.settings.art_scale_override = max(0.01, min(20.0, cur_scale * factor))
-        self.settings.art_center_x_mm    = new_cx
-        self.settings.art_center_y_mm    = new_cy
-        self.reslice_current()
+    def _select_object(self, obj_id: int) -> None:
+        if self._find_object(obj_id) is None: return
+        self.selected_obj_id = obj_id
+        self._refresh_object_sidebar()
+        self._rebuild_plate(slice_mode=self.is_sliced, fit=False)
+
+    def _on_object_visibility(self, obj_id: int, visible: bool) -> None:
+        obj = self._find_object(obj_id)
+        if obj is None: return
+        obj.visible = visible
+        self._rebuild_plate(slice_mode=False, fit=False)
+
+    def _on_object_transform_edited(self, cx: float, cy: float, sc: float) -> None:
+        obj = self._selected_object()
+        if obj is None or obj.locked: return
+        obj.center_x_mm = cx
+        obj.center_y_mm = cy
+        obj.scale       = max(0.01, sc)
+        self._rebuild_plate(slice_mode=False, fit=False)
+
+    def _on_artwork_moved(self, obj_id: int, dx: float, dy: float) -> None:
+        obj = self._find_object(obj_id)
+        if obj is None or obj.locked: return
+        obj.center_x_mm += dx
+        obj.center_y_mm += dy
+        self.settings_panel.set_object_transform_readout(obj)
+        self._rebuild_plate(slice_mode=False, fit=False)
+
+    def _on_artwork_scaled(self, obj_id: int, factor: float, new_cx: float, new_cy: float) -> None:
+        obj = self._find_object(obj_id)
+        if obj is None or obj.locked: return
+        obj.scale       = max(0.01, min(20.0, obj.scale * factor))
+        obj.center_x_mm = new_cx
+        obj.center_y_mm = new_cy
+        self.settings_panel.set_object_transform_readout(obj)
+        self._rebuild_plate(slice_mode=False, fit=False)
 
     def _on_boundary_changed(self, bx: float, by: float, bw: float, bh: float) -> None:
         self.settings.bound_x_mm      = bx
@@ -318,117 +338,149 @@ class MainWindow(QMainWindow):
         self.canvas.render_job(self.slicer_job, self.settings, fit=False)
         self._update_stats()
 
+    def delete_selected_object(self) -> None:
+        if self.selected_obj_id is None: return
+        self.objects = [o for o in self.objects if o.object_id != self.selected_obj_id]
+        self.selected_obj_id = self.objects[-1].object_id if self.objects else None
+        self._refresh_object_sidebar()
+        self._rebuild_plate(slice_mode=False, fit=False)
+
+    # ---- File I/O & Background Tracing ----
+
+    def open_file_dialog(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Add Vector or Raster File to Bed",
+            str(Path.home() / "Desktop"),
+            "Supported Files (*.svg *.png *.jpg *.jpeg *.bmp *.webp);;SVG (*.svg);;Images (*.png *.jpg *.jpeg)",
+        )
+        if path:
+            if self._is_calibration_mode():
+                self.act_calibration.setChecked(False)
+            self.load_file(path)
+
+    def _start_trace_worker(self, obj: BedObject, center_on_finish: bool) -> None:
+        if self._trace_worker is not None and self._trace_worker.isRunning():
+            self.printer_panel.append_log("Trace already running; please wait.")
+            return
+        if center_on_finish:
+            self._pending_center.add(obj.object_id)
+
+        eff = effective_settings(obj, self.settings)
+        self.settings_panel.btn_retrace.set_progress(5, "Tracing: Starting (5%)")
+        self._trace_worker = TraceWorker(obj.object_id, obj.source_path, eff, parent=self)
+        self._trace_worker.progress.connect(self.settings_panel.btn_retrace.set_progress)
+        self._trace_worker.finished_trace.connect(self._on_trace_finished)
+        self._trace_worker.failed.connect(self._on_trace_failed)
+        self._trace_worker.start()
+
+    def _on_trace_finished(self, obj_id: int, raw_layers: list, cbn_doc: object) -> None:
+        obj = self._find_object(obj_id)
+        if obj is None:
+            self.settings_panel.btn_retrace.reset_idle()
+            return
+        obj.raw_layers = raw_layers
+        obj.cbn_doc    = cbn_doc
+        if obj_id in self._pending_center:
+            self._pending_center.discard(obj_id)
+            init_object_placement(obj, self.settings)
+        self._refresh_object_sidebar()
+        self._rebuild_plate(slice_mode=False, fit=len(self.objects) == 1)
+        self.printer_panel.append_log(f"Ready: {obj.name} (Prepare). Click Slice when ready.")
+        QTimer.singleShot(600, self.settings_panel.btn_retrace.reset_idle)
+
+    def _on_trace_failed(self, _obj_id: int, err: str) -> None:
+        self.settings_panel.btn_retrace.reset_idle()
+        QMessageBox.critical(self, "Trace Error", f"Failed to trace file:\n{err}")
+
     def load_file(self, path: str) -> None:
         self.settings_panel.sync_to_settings()
-        try:
-            ext = Path(path).suffix.lower()
-            if ext != ".svg":
-                from src.vision.potrace_vectorizer import is_potrace_available
-                if not is_potrace_available():
-                    self.printer_panel.append_log(
-                        "Warning: 'potrace' not installed (using fallback tracer). Install with: sudo apt install -y potrace"
-                    )
-            self.source_path = path
+        ext = Path(path).suffix.lower()
+        if ext != ".svg":
+            from src.vision.potrace_vectorizer import is_potrace_available
+            if not is_potrace_available():
+                self.printer_panel.append_log("Warning: 'potrace' not installed (using fallback tracer).")
 
-            if ext != ".svg" and self.settings.vectorize_mode == VECTORIZE_CBN:
-                rgb             = _load_rgb_array(path)
-                self.cbn_doc    = generate_cbn_document(rgb, path, self.settings)
-                self.raw_layers = []
-                if self.settings.auto_center or self.settings.art_scale_override is None:
-                    self._init_artwork_placement()
-                self.settings_panel.populate_cbn_palette(self.cbn_doc.palette)
-                self._rebuild_cbn(fit=True, slice_mode=False)
-                self.printer_panel.append_log(
-                    f"Loaded CBN {Path(path).name}: {len(self.cbn_doc.palette)} colours, {len(self.cbn_doc.regions)} regions."
-                )
-                return
+        oid = self._next_obj_id
+        self._next_obj_id += 1
+        obj = BedObject(object_id=oid, name=Path(path).name, source_path=path, is_raster=(ext != ".svg"))
+        self.objects.append(obj)
+        self.selected_obj_id = oid
+        self._refresh_object_sidebar()
+        self._start_trace_worker(obj, center_on_finish=True)
 
-            self.cbn_doc    = None
-            self.canvas.set_cbn_hit_polys([])
-            self.raw_layers = load_raw_layers(path, self.settings)
-            if self.settings.auto_center or self.settings.art_scale_override is None:
-                self._init_artwork_placement()
-            self._set_slice_state(False)
-            self.slicer_job = prepare_layers(path, self.raw_layers, self.settings)
-            self.settings_panel.populate_layers(self.slicer_job.layers)
-            if not self._is_calibration_mode():
-                self.canvas.render_job(self.slicer_job, self.settings, fit=True)
-                self._update_stats()
-            self.printer_panel.append_log(
-                f"Loaded {Path(path).name} (Prepare): {len(self.slicer_job.layers)} layer(s). Click Slice when ready."
-            )
-        except Exception as exc:
-            QMessageBox.critical(self, "Load Error", f"Failed to load file:\n{exc}")
+    def retrace_current(self) -> None:
+        self.settings_panel.sync_to_settings()
+        obj = self._selected_object()
+        if obj is None: return
+        self._start_trace_worker(obj, center_on_finish=self.settings.auto_center)
 
-    def _rebuild_cbn(self, fit: bool = False, slice_mode: bool = False) -> None:
-        if self.cbn_doc is None: return
-        self._set_slice_state(slice_mode)
-        self.slicer_job, hit_polys = build_cbn_job(self.cbn_doc, self.settings, slice_mode=slice_mode)
-        self.canvas.set_cbn_hit_polys(hit_polys)
-        self.settings_panel.populate_layers(self.slicer_job.layers)
-        if not self._is_calibration_mode():
-            self.canvas.render_job(self.slicer_job, self.settings, fit=fit)
-            self._update_stats()
+    # ---- CBN & Layer Controls ----
 
     def _on_cbn_palette_changed(self) -> None:
-        if self.cbn_doc is None: return
+        obj = self._selected_object()
+        if obj is None or obj.cbn_doc is None: return
         enabled_map = self.settings_panel.get_cbn_enabled_map()
-        for entry in self.cbn_doc.palette:
+        for entry in obj.cbn_doc.palette:
             if entry.index in enabled_map:
                 entry.enabled = enabled_map[entry.index]
-        self._rebuild_cbn(fit=False, slice_mode=False)
+        self._rebuild_plate(slice_mode=False, fit=False)
 
     def _on_cbn_merge(self, src_idx: int) -> None:
-        if self.cbn_doc is None: return
-        choices = [f"{p.index} - {p.name}" for p in self.cbn_doc.palette if p.index != src_idx and p.merged_into is None]
+        obj = self._selected_object()
+        if obj is None or obj.cbn_doc is None: return
+        choices = [f"{p.index} - {p.name}" for p in obj.cbn_doc.palette if p.index != src_idx and p.merged_into is None]
         if not choices: return
         choice, ok = QInputDialog.getItem(self, "Merge Colour", f"Merge colour #{src_idx} into:", choices, 0, False)
         if not ok: return
         dst_idx = int(choice.split(" - ", 1)[0])
-        for entry in self.cbn_doc.palette:
+        for entry in obj.cbn_doc.palette:
             if entry.index == src_idx:
                 entry.merged_into = dst_idx
-        self.settings_panel.populate_cbn_palette(self.cbn_doc.palette)
-        self._rebuild_cbn(fit=False, slice_mode=False)
+        self._refresh_object_sidebar()
+        self._rebuild_plate(slice_mode=False, fit=False)
 
     def _on_cbn_color_edit(self, color_idx: int) -> None:
-        if self.cbn_doc is None: return
-        entry = next((p for p in self.cbn_doc.palette if p.index == color_idx), None)
+        obj = self._selected_object()
+        if obj is None or obj.cbn_doc is None: return
+        entry = next((p for p in obj.cbn_doc.palette if p.index == color_idx), None)
         if entry is None: return
         col = QColorDialog.getColor(QColor(entry.hex_color), self, f"Pick Pen Colour for #{entry.index}")
         if not col.isValid(): return
         entry.hex_color = col.name().upper()
         entry.name      = describe_hex_color(entry.hex_color)
-        self.settings_panel.populate_cbn_palette(self.cbn_doc.palette)
-        self._rebuild_cbn(fit=False, slice_mode=False)
+        self._refresh_object_sidebar()
+        self._rebuild_plate(slice_mode=False, fit=False)
 
     def _on_cbn_add_color(self) -> None:
-        if self.cbn_doc is None: return
+        obj = self._selected_object()
+        if obj is None or obj.cbn_doc is None: return
         col = QColorDialog.getColor(QColor("#E63946"), self, "Add Custom Pen Colour")
         if not col.isValid(): return
         hx       = col.name().upper()
-        next_idx = max((p.index for p in self.cbn_doc.palette), default=0) + 1
-        self.cbn_doc.palette.append(CbnPaletteEntry(index=next_idx, hex_color=hx, name=describe_hex_color(hx)))
-        self.settings_panel.populate_cbn_palette(self.cbn_doc.palette)
-        self._rebuild_cbn(fit=False, slice_mode=False)
+        next_idx = max((p.index for p in obj.cbn_doc.palette), default=0) + 1
+        obj.cbn_doc.palette.append(CbnPaletteEntry(index=next_idx, hex_color=hx, name=describe_hex_color(hx)))
+        self._refresh_object_sidebar()
+        self._rebuild_plate(slice_mode=False, fit=False)
 
     def _on_layer_color_edit(self, orig_idx: int) -> None:
-        if self.cbn_doc is not None or not (0 <= orig_idx < len(self.raw_layers)):
+        obj = self._selected_object()
+        if obj is None or obj.cbn_doc is not None or not (0 <= orig_idx < len(obj.raw_layers)):
             return
-        lyr = self.raw_layers[orig_idx]
+        lyr = obj.raw_layers[orig_idx]
         col = QColorDialog.getColor(QColor(lyr.hex_color), self, f"Pick Pen Colour for {lyr.name}")
         if not col.isValid(): return
         lyr.hex_color = col.name().upper()
-        self.reslice_current()
+        self._refresh_object_sidebar()
+        self._rebuild_plate(slice_mode=False, fit=False)
 
-    def _on_cbn_region_clicked(self, region_id: int) -> None:
-        if self.cbn_doc is None or self.settings.vectorize_mode != VECTORIZE_CBN:
-            return
-        reg = next((r for r in self.cbn_doc.regions if r.region_id == region_id), None)
+    def _on_cbn_region_clicked(self, obj_id: int, region_id: int) -> None:
+        obj = self._find_object(obj_id)
+        if obj is None or obj.cbn_doc is None: return
+        reg = next((r for r in obj.cbn_doc.regions if r.region_id == region_id), None)
         if reg is None: return
-
         choices = ["0 - Blank / Unnumbered"] + [
-            f"{p.index} - {p.name}" for p in self.cbn_doc.palette if p.merged_into is None
+            f"{p.index} - {p.name}" for p in obj.cbn_doc.palette if p.merged_into is None
         ]
         cur_pos = next((i for i, c in enumerate(choices) if c.startswith(f"{reg.color_idx} - ")), 0)
         choice, ok = QInputDialog.getItem(
@@ -436,11 +488,7 @@ class MainWindow(QMainWindow):
         )
         if not ok: return
         reg.color_idx = int(choice.split(" - ", 1)[0])
-        self._rebuild_cbn(fit=False, slice_mode=False)
-
-    def retrace_current(self) -> None:
-        if self.source_path:
-            self.load_file(self.source_path)
+        self._rebuild_plate(slice_mode=False, fit=False)
 
     def reslice_current(self) -> None:
         """Refresh lightweight Prepare preview when settings or layout change."""
@@ -448,143 +496,100 @@ class MainWindow(QMainWindow):
         if self._is_calibration_mode():
             self._generate_calibration(self.calibration_panel.current_test_key())
             return
-        if self.cbn_doc is not None and self.settings.vectorize_mode == VECTORIZE_CBN:
-            self._rebuild_cbn(fit=False, slice_mode=False)
-            return
-        if not self.source_path or not self.raw_layers:
-            self.canvas.render_job(None, self.settings, fit=False)
-            return
-        self._set_slice_state(False)
-        self.slicer_job = prepare_layers(self.source_path, self.raw_layers, self.settings)
-        self.settings_panel.populate_layers(self.slicer_job.layers)
-        self.canvas.render_job(self.slicer_job, self.settings, fit=False)
-        self._update_stats()
+        self._rebuild_plate(slice_mode=False, fit=False)
 
     def slice_current(self) -> None:
-        """Clip to boundary, generate hatches, optimize toolpaths, and switch to Sliced preview."""
+        """Clip, hatch, merge, and optimize all visible plate objects."""
         self.settings_panel.sync_to_settings()
         if self._is_calibration_mode():
             self._generate_calibration(self.calibration_panel.current_test_key())
             return
-        if self.cbn_doc is not None and self.settings.vectorize_mode == VECTORIZE_CBN:
-            self._rebuild_cbn(fit=False, slice_mode=True)
-            self.printer_panel.append_log("Sliced CBN job (clipped & optimized).")
-            return
-        if not self.source_path or not self.raw_layers:
-            return
-        self._set_slice_state(True)
-        self.slicer_job = process_layers(self.source_path, self.raw_layers, self.settings, clip_to_boundary=True)
-        self.settings_panel.populate_layers(self.slicer_job.layers)
-        self.canvas.render_job(self.slicer_job, self.settings, fit=False)
-        self._update_stats()
-        self.printer_panel.append_log("Sliced job (clipped to boundary & optimized).")
+        if not self.objects: return
+        self._rebuild_plate(slice_mode=True, fit=False)
+        self.printer_panel.append_log(f"Sliced plate ({len(self.objects)} object(s), clipped & optimized).")
 
     def apply_layer_changes(self) -> None:
-        if not self.raw_layers or self.slicer_job is None:
-            return
+        obj = self._selected_object()
+        if obj is None or not obj.raw_layers: return
         order = self.settings_panel.get_layer_order_and_enabled()
-        reordered_raw: List[ColourLayer] = []
+        reordered: List[ColourLayer] = []
         for orig_idx, enabled, shading_enabled in order:
-            if 0 <= orig_idx < len(self.raw_layers):
-                lyr = self.raw_layers[orig_idx]
+            if 0 <= orig_idx < len(obj.raw_layers):
+                lyr                 = obj.raw_layers[orig_idx]
                 lyr.enabled         = enabled
                 lyr.shading_enabled = shading_enabled
-                reordered_raw.append(lyr)
-        self.raw_layers = reordered_raw
-        self.reslice_current()
+                reordered.append(lyr)
+        obj.raw_layers = reordered
+        self._refresh_object_sidebar()
+        self._rebuild_plate(slice_mode=False, fit=False)
+
+    # ---- Stats & Export ----
 
     def _update_stats(self) -> None:
         job = self._active_job()
         if job is None:
-            self.stats_label.setText("No file loaded.")
+            self.stats_label.setText("No objects on plate.")
             self.printer_panel.set_estimated_time(0.0)
             return
-
         if not self._is_calibration_mode() and not self.is_sliced:
             enabled_cnt = sum(1 for lyr in job.layers if lyr.enabled)
-            label       = Path(job.source_path).name
-            self.stats_label.setText(f"PREPARE: {label}  |  Layers: {enabled_cnt}/{len(job.layers)}  |  Click 'Slice' to clip & hatch")
+            self.stats_label.setText(
+                f"PREPARE: {job.source_path}  |  Objects: {len(self.objects)}  |  "
+                f"Layers: {enabled_cnt}/{len(job.layers)}  |  Click 'Slice' to clip & hatch"
+            )
             self.printer_panel.set_estimated_time(0.0)
             return
 
         gcode = generate_gcode(job, self.settings, include_skirt=not self._is_calibration_mode())
         est   = estimate_gcode_time(gcode, self.settings)
         self.printer_panel.set_estimated_time(est.total_sec)
-
         enabled_cnt = sum(1 for lyr in job.layers if lyr.enabled)
-        label       = job.source_path if job.source_path.startswith("calibration:") else Path(job.source_path).name
         self.stats_label.setText(
-            f"SLICED: {label}  |  "
-            f"Est. Time: {format_duration(est.total_sec)}  |  "
-            f"Layers: {enabled_cnt}/{len(job.layers)}  |  "
-            f"Draw: {est.draw_mm:.1f} mm  |  Z-Lifts: {est.z_lifts}"
+            f"SLICED: {job.source_path}  |  Est. Time: {format_duration(est.total_sec)}  |  "
+            f"Layers: {enabled_cnt}/{len(job.layers)}  |  Draw: {est.draw_mm:.1f} mm  |  Z-Lifts: {est.z_lifts}"
         )
 
     def _ensure_sliced_for_output(self) -> Optional[PlotJob]:
-        if not self._is_calibration_mode() and not self.is_sliced and self.source_path:
+        if not self._is_calibration_mode() and not self.is_sliced and self.objects:
             self.slice_current()
         return self._active_job()
 
     def export_gcode_dialog(self) -> None:
         job = self._ensure_sliced_for_output()
         if job is None:
-            QMessageBox.information(self, "Export G-code", "Load a file or select a calibration test first.")
+            QMessageBox.information(self, "Export G-code", "Add an object or open Calibration first.")
             return
-        if job.source_path.startswith("calibration:"):
-            default_name = job.source_path.replace(":", "_") + ".gcode"
-        else:
-            default_name = Path(job.source_path).with_suffix(".gcode").name
-        out_path, _ = QFileDialog.getSaveFileName(
-            self,
-            "Export Marlin G-code",
-            str(Path.home() / "Desktop" / default_name),
-            "G-code (*.gcode)",
-        )
-        if not out_path:
-            return
+        default_name = "plate_plot.gcode" if not job.source_path.startswith("calibration:") else job.source_path.replace(":", "_") + ".gcode"
+        out_path, _  = QFileDialog.getSaveFileName(self, "Export Marlin G-code", str(Path.home() / "Desktop" / default_name), "G-code (*.gcode)")
+        if not out_path: return
         self.settings_panel.sync_to_settings()
-        lines = generate_gcode(
-            job, self.settings, include_skirt=not self._is_calibration_mode()
-        )
+        lines = generate_gcode(job, self.settings, include_skirt=not self._is_calibration_mode())
         Path(out_path).write_text("\n".join(lines) + "\n", encoding="ascii")
         self.printer_panel.append_log(f"Exported {len(lines)} G-code lines to {out_path}")
 
     def export_svg_dialog(self) -> None:
         job = self._active_job()
         if job is None:
-            QMessageBox.information(self, "Export SVG", "Load a file first.")
+            QMessageBox.information(self, "Export SVG", "Add an object first.")
             return
-        default_name = (
-            job.source_path.replace(":", "_") + ".svg"
-            if job.source_path.startswith("calibration:")
-            else Path(job.source_path).stem + "_traced.svg"
-        )
-        out_path, _ = QFileDialog.getSaveFileName(
-            self,
-            "Export Traced SVG",
-            str(Path.home() / "Desktop" / default_name),
-            "SVG (*.svg)",
-        )
-        if not out_path:
-            return
+        default_name = "plate_traced.svg"
+        out_path, _  = QFileDialog.getSaveFileName(self, "Export Traced SVG", str(Path.home() / "Desktop" / default_name), "SVG (*.svg)")
+        if not out_path: return
         self.settings_panel.sync_to_settings()
         export_job_to_svg(job, self.settings, out_path)
         self.printer_panel.append_log(f"Exported SVG to {out_path}")
 
-    # ---------------------------------------------------------------- Streaming
+    # ---- Streaming ----
 
     def start_plot(self, port: str, baud: int) -> None:
         job = self._ensure_sliced_for_output()
         if job is None:
-            QMessageBox.information(self, "Start Plot", "Load an SVG/image or select a calibration test first.")
+            QMessageBox.information(self, "Start Plot", "Add an object or open Calibration first.")
             return
         if self.streamer is not None and self.streamer.isRunning():
             return
-
         self.settings_panel.sync_to_settings()
-        gcode_lines = generate_gcode(
-            job, self.settings, include_skirt=not self._is_calibration_mode()
-        )
+        gcode_lines = generate_gcode(job, self.settings, include_skirt=not self._is_calibration_mode())
 
         self.streamer = GCodeStreamer(
             port=port,
@@ -600,23 +605,19 @@ class MainWindow(QMainWindow):
         self.streamer.state_changed.connect(self.printer_panel.set_state)
         self.streamer.initial_z_pause.connect(self._show_initial_z_dialog)
         self.streamer.pen_swap_pause.connect(self._show_pen_swap_dialog)
-        self.streamer.failed.connect(
-            lambda err: QMessageBox.warning(self, "Printer Error", err)
-        )
+        self.streamer.failed.connect(lambda err: QMessageBox.warning(self, "Printer Error", err))
         self.streamer.start()
 
     def _show_initial_z_dialog(self, current_z: float) -> None:
-        if self.streamer is None:
-            return
+        if self.streamer is None: return
         first_color = "#111111"
-        first_name = "First Pen"
-        job = self._active_job()
+        first_name  = "First Pen"
+        job         = self._active_job()
         if job:
-            for lyr in job.layers:
-                if lyr.enabled:
-                    first_color = lyr.hex_color
-                    first_name = lyr.name
-                    break
+            first_lyr = next((l for l in job.layers if l.enabled), None)
+            if first_lyr is not None:
+                first_color = first_lyr.hex_color
+                first_name  = first_lyr.name
 
         dlg = PenSwapDialog(
             title="Initial Pen Height Adjustment",
@@ -639,8 +640,7 @@ class MainWindow(QMainWindow):
             self.streamer.request_cancel()
 
     def _show_pen_swap_dialog(self, hex_color: str, layer_name: str, current_z: float) -> None:
-        if self.streamer is None:
-            return
+        if self.streamer is None: return
         dlg = PenSwapDialog(
             title="Pen Swap Required",
             message=(

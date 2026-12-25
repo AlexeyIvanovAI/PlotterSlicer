@@ -1,7 +1,7 @@
 # @author Alexey Ivanov
 """Two-pass PNG/JPEG raster-to-vector tracer (Dedicated Line Art + Cel-Shaded Colour)."""
 
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 import numpy as np
 from PIL import Image
@@ -41,28 +41,40 @@ def _load_rgb_array(image_path: str) -> np.ndarray:
     return np.array(img, dtype=np.uint8)
 
 
-def trace_raster_image(image_path: str, settings: PlotterSettings) -> List[ColourLayer]:
+def _emit(cb: Optional[Callable[[int, str], None]], pct: int, msg: str) -> None:
+    if cb is not None:
+        cb(pct, msg)
+
+
+def trace_raster_image(
+    image_path: str,
+    settings: PlotterSettings,
+    progress_cb: Optional[Callable[[int, str], None]] = None,
+) -> List[ColourLayer]:
     """Run two-pass vectorization based on settings.vectorize_mode."""
+    _emit(progress_cb, 10, "Tracing: Loading image (10%)")
     rgb        = _load_rgb_array(image_path)
     mode       = settings.vectorize_mode
-    layers: List[ColourLayer] = []
+    layers: List[ColourLayer]         = []
     line_layer: Optional[ColourLayer] = None
     ink_mask: Optional[np.ndarray]    = None
 
     if mode in (VECTORIZE_LINE_AND_COLOR, VECTORIZE_LINE_ONLY):
+        _emit(progress_cb, 35, "Tracing: Neural Ink (35%)")
         if is_potrace_available():
             line_layer, ink_mask = extract_potrace_line_art_and_mask(rgb, settings)
         else:
             line_layer = extract_line_art(rgb, settings)
 
     if mode in (VECTORIZE_LINE_AND_COLOR, VECTORIZE_COLOR_ONLY):
+        _emit(progress_cb, 70, "Tracing: Colour Regions (70%)")
         keep_outlines = mode == VECTORIZE_COLOR_ONLY
         layers.extend(
             extract_cel_color_layers(rgb, settings, keep_outlines=keep_outlines, ink_mask=ink_mask)
         )
 
-    # Line Art is appended LAST so crisp black outlines draw on top of colour fills.
     if line_layer is not None and line_layer.outlines:
         layers.append(line_layer)
 
+    _emit(progress_cb, 100, "Done (100%)")
     return layers

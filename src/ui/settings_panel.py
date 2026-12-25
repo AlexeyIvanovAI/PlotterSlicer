@@ -1,7 +1,7 @@
 # @author Alexey Ivanov
-"""OrcaSlicer-style left settings sidebar for bed, Z/speeds, hatching, raster, and layers."""
+"""OrcaSlicer-style left sidebar with Global and Objects tabs, Bed Scaling, and ProgressButton."""
 
-from typing import List
+from typing import List, Optional
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
@@ -18,10 +18,12 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSlider,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from src.core.plate import BedObject
 from src.core.settings import (
     CBN_MODE_COLOURING_PAGE,
     CBN_MODE_MULTI_PEN,
@@ -39,6 +41,7 @@ from src.core.settings import (
     ColourLayer,
     PlotterSettings,
 )
+from src.ui.trace_worker import ProgressButton
 
 
 def _swatch_icon(hex_color: str) -> QIcon:
@@ -48,76 +51,133 @@ def _swatch_icon(hex_color: str) -> QIcon:
     return QIcon(pix)
 
 
-class SettingsPanel(QScrollArea):
-    """Scrollable sidebar containing plotter settings and colour layer controls."""
+def _wrap_scroll(widgets: List[QWidget]) -> QScrollArea:
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    container = QWidget()
+    root      = QVBoxLayout(container)
+    root.setSpacing(10)
+    for w in widgets:
+        root.addWidget(w)
+    root.addStretch(1)
+    area.setWidget(container)
+    return area
 
-    settings_changed         = Signal()
-    retrace_requested        = Signal()
-    layers_changed           = Signal()
-    cbn_palette_changed      = Signal()
-    cbn_merge_requested      = Signal(int)
-    cbn_color_edit_requested = Signal(int)
-    cbn_add_color_requested  = Signal()
+
+class SettingsPanel(QWidget):
+    """OrcaSlicer-style sidebar split into Global and Objects tabs."""
+
+    settings_changed           = Signal()
+    retrace_requested          = Signal()
+    layers_changed             = Signal()
+    cbn_palette_changed        = Signal()
+    cbn_merge_requested        = Signal(int)
+    cbn_color_edit_requested   = Signal(int)
+    cbn_add_color_requested    = Signal()
     layer_color_edit_requested = Signal(int)
+
+    add_object_requested        = Signal()
+    delete_object_requested     = Signal()
+    lock_object_toggled         = Signal(bool)
+    lock_boundary_toggled       = Signal(bool)
+    auto_center_image_requested = Signal()
+    auto_center_bound_requested = Signal()
+    object_selected             = Signal(int)
+    object_visibility_changed   = Signal(int, bool)
+    object_transform_edited     = Signal(float, float, float)
 
     def __init__(self, settings: PlotterSettings, parent=None):
         super().__init__(parent)
         self._settings        = settings
         self._updating_layers = False
-        self.setWidgetResizable(True)
-        self.setMinimumWidth(295)
-        self.setMaximumWidth(350)
+        self._updating_objs   = False
+        self.setMinimumWidth(300)
+        self.setMaximumWidth(360)
 
-        container = QWidget()
-        root      = QVBoxLayout(container)
-        root.setSpacing(10)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
 
-        root.addWidget(self._build_bed_group())
-        root.addWidget(self._build_motion_group())
-        root.addWidget(self._build_hatch_group())
-        root.addWidget(self._build_raster_group())
-        root.addWidget(self._build_cbn_group())
-        root.addWidget(self._build_layers_group())
-        root.addStretch(1)
+        self.tabs = QTabWidget()
+        global_tab = _wrap_scroll([
+            self._build_bed_group(),
+            self._build_motion_group(),
+            self._build_hatch_group(),
+        ])
+        objects_tab = _wrap_scroll([
+            self._build_objects_group(),
+            self._build_raster_group(),
+            self._build_cbn_group(),
+            self._build_layers_group(),
+        ])
+        self.tabs.addTab(global_tab, "Global")
+        self.tabs.addTab(objects_tab, "Objects")
+        root.addWidget(self.tabs)
 
-        self.setWidget(container)
+    # ---- Global Tab Groups ----
 
     def _build_bed_group(self) -> QGroupBox:
-        box = QGroupBox("Bed & Scaling")
-        form = QFormLayout(box)
+        box  = QGroupBox("Bed & Scaling")
+        vbox = QVBoxLayout(box)
+        form = QFormLayout()
 
-        self.bed_w = self._dspin(50.0, 500.0, 10.0, 1, self._settings.bed_width_mm)
-        self.bed_h = self._dspin(50.0, 500.0, 10.0, 1, self._settings.bed_height_mm)
-        self.print_w = self._dspin(10.0, 500.0, 5.0, 1, self._settings.print_width_mm)
-        self.print_h = self._dspin(10.0, 500.0, 5.0, 1, self._settings.print_height_mm)
+        self.bed_w       = self._dspin(50.0, 500.0, 10.0, 1, self._settings.bed_width_mm)
+        self.bed_h       = self._dspin(50.0, 500.0, 10.0, 1, self._settings.bed_height_mm)
+        self.print_w     = self._dspin(10.0, 500.0, 5.0, 1, self._settings.print_width_mm)
+        self.print_h     = self._dspin(10.0, 500.0, 5.0, 1, self._settings.print_height_mm)
         self.curve_steps = self._ispin(1, 32, self._settings.curve_steps)
-
-        self.chk_skirt = QCheckBox("Draw skirt boundary")
-        self.chk_skirt.setChecked(self._settings.enable_skirt)
-        self.chk_skirt.toggled.connect(self._on_changed)
-
-        self.chk_optimize = QCheckBox("Optimize path order")
-        self.chk_optimize.setChecked(self._settings.optimize_paths)
-        self.chk_optimize.toggled.connect(self._on_changed)
 
         form.addRow("Bed Width (mm):", self.bed_w)
         form.addRow("Bed Height (mm):", self.bed_h)
         form.addRow("Print Width (mm):", self.print_w)
         form.addRow("Print Height (mm):", self.print_h)
         form.addRow("Curve Steps:", self.curve_steps)
-        form.addRow(self.chk_skirt)
-        form.addRow(self.chk_optimize)
+        vbox.addLayout(form)
+
+        lock_row = QHBoxLayout()
+        self.chk_lock_img = QCheckBox("Lock Image")
+        self.chk_lock_img.setChecked(self._settings.lock_image)
+        self.chk_lock_img.toggled.connect(self.lock_object_toggled.emit)
+        self.chk_lock_bnd = QCheckBox("Lock Boundary")
+        self.chk_lock_bnd.setChecked(self._settings.lock_boundary)
+        self.chk_lock_bnd.toggled.connect(self.lock_boundary_toggled.emit)
+        lock_row.addWidget(self.chk_lock_img)
+        lock_row.addWidget(self.chk_lock_bnd)
+        vbox.addLayout(lock_row)
+
+        center_row = QHBoxLayout()
+        btn_center_img = QPushButton("Auto-Center Image")
+        btn_center_img.clicked.connect(self.auto_center_image_requested.emit)
+        btn_center_bnd = QPushButton("Auto-Center Boundary")
+        btn_center_bnd.clicked.connect(self.auto_center_bound_requested.emit)
+        center_row.addWidget(btn_center_img)
+        center_row.addWidget(btn_center_bnd)
+        vbox.addLayout(center_row)
+
+        self.chk_auto_center = QCheckBox("Auto-Center on Load")
+        self.chk_auto_center.setChecked(self._settings.auto_center)
+        self.chk_auto_center.toggled.connect(self._on_changed)
+        vbox.addWidget(self.chk_auto_center)
+
+        self.chk_skirt = QCheckBox("Draw skirt boundary")
+        self.chk_skirt.setChecked(self._settings.enable_skirt)
+        self.chk_skirt.toggled.connect(self._on_changed)
+        vbox.addWidget(self.chk_skirt)
+
+        self.chk_optimize = QCheckBox("Optimize path order")
+        self.chk_optimize.setChecked(self._settings.optimize_paths)
+        self.chk_optimize.toggled.connect(self._on_changed)
+        vbox.addWidget(self.chk_optimize)
         return box
 
     def _build_motion_group(self) -> QGroupBox:
-        box = QGroupBox("Pen Height & Speeds")
+        box  = QGroupBox("Pen Height & Speeds")
         form = QFormLayout(box)
 
-        self.z_draw = self._dspin(-2.0, 20.0, 0.1, 2, self._settings.z_draw_mm)
-        self.z_travel = self._dspin(1.0, 50.0, 0.5, 2, self._settings.z_travel_mm)
-        self.feed_draw = self._ispin(100, 12000, self._settings.feed_draw, step=100)
+        self.z_draw      = self._dspin(-2.0, 20.0, 0.1, 2, self._settings.z_draw_mm)
+        self.z_travel    = self._dspin(1.0, 50.0, 0.5, 2, self._settings.z_travel_mm)
+        self.feed_draw   = self._ispin(100, 12000, self._settings.feed_draw, step=100)
         self.feed_travel = self._ispin(100, 15000, self._settings.feed_travel, step=100)
-        self.feed_z = self._ispin(50, 3000, self._settings.feed_z, step=50)
+        self.feed_z      = self._ispin(50, 3000, self._settings.feed_z, step=50)
 
         form.addRow("Z_DRAW (mm):", self.z_draw)
         form.addRow("Z_TRAVEL (mm):", self.z_travel)
@@ -127,10 +187,10 @@ class SettingsPanel(QScrollArea):
         return box
 
     def _build_hatch_group(self) -> QGroupBox:
-        box = QGroupBox("Shading & Hatching")
+        box  = QGroupBox("Shading & Hatching")
         form = QFormLayout(box)
 
-        self.chk_hatch = QCheckBox("Enable polygon shading")
+        self.chk_hatch = QCheckBox("Enable shading fill")
         self.chk_hatch.setChecked(self._settings.hatch_enabled)
         self.chk_hatch.toggled.connect(self._on_changed)
 
@@ -139,14 +199,11 @@ class SettingsPanel(QScrollArea):
         self.shading_combo.addItem("Serpentine Hatch (Fast)", SHADING_SERPENTINE)
         self.shading_combo.addItem("Standard Hatch", SHADING_STANDARD)
         self.shading_combo.addItem("Cross-Hatch", SHADING_CROSS)
-        for i in range(self.shading_combo.count()):
-            if self.shading_combo.itemData(i) == self._settings.shading_mode:
-                self.shading_combo.setCurrentIndex(i)
-                break
+        self._select_combo_data(self.shading_combo, self._settings.shading_mode)
         self.shading_combo.currentIndexChanged.connect(self._on_changed)
 
-        self.hatch_spacing  = self._dspin(0.3, 15.0, 0.1, 2, self._settings.hatch_spacing_mm)
-        self.hatch_angle    = self._dspin(0.0, 180.0, 5.0, 1, self._settings.hatch_angle_deg)
+        self.hatch_spacing  = self._dspin(0.3, 10.0, 0.1, 2, self._settings.hatch_spacing_mm)
+        self.hatch_angle    = self._dspin(0.0, 180.0, 15.0, 1, self._settings.hatch_angle_deg)
         self.shading_inset  = self._dspin(0.0, 3.0, 0.1, 2, self._settings.shading_inset_mm)
         self.chk_vary_angle = QCheckBox("Vary angle by region")
         self.chk_vary_angle.setChecked(self._settings.vary_angle_by_region)
@@ -160,8 +217,45 @@ class SettingsPanel(QScrollArea):
         form.addRow(self.chk_vary_angle)
         return box
 
+    # ---- Objects Tab Groups ----
+
+    def _build_objects_group(self) -> QGroupBox:
+        box  = QGroupBox("Plate Objects")
+        vbox = QVBoxLayout(box)
+
+        self.objects_list = QListWidget()
+        self.objects_list.setMaximumHeight(125)
+        self.objects_list.itemSelectionChanged.connect(self._on_object_row_selected)
+        self.objects_list.itemChanged.connect(self._on_object_item_changed)
+        vbox.addWidget(self.objects_list)
+
+        btn_row = QHBoxLayout()
+        btn_add = QPushButton("+ Add File")
+        btn_add.clicked.connect(self.add_object_requested.emit)
+        btn_lock = QPushButton("Lock")
+        btn_lock.clicked.connect(self._toggle_selected_obj_lock)
+        btn_del = QPushButton("Delete")
+        btn_del.clicked.connect(self.delete_object_requested.emit)
+        btn_row.addWidget(btn_add)
+        btn_row.addWidget(btn_lock)
+        btn_row.addWidget(btn_del)
+        vbox.addLayout(btn_row)
+
+        form = QFormLayout()
+        self.obj_x_spin     = self._dspin(-200.0, 400.0, 2.0, 1, 100.0, emit=False)
+        self.obj_y_spin     = self._dspin(-200.0, 400.0, 2.0, 1, 100.0, emit=False)
+        self.obj_scale_spin = self._dspin(0.01, 20.0, 0.05, 3, 1.0, emit=False)
+        self.obj_x_spin.valueChanged.connect(self._on_obj_transform_spin)
+        self.obj_y_spin.valueChanged.connect(self._on_obj_transform_spin)
+        self.obj_scale_spin.valueChanged.connect(self._on_obj_transform_spin)
+        form.addRow("Center X (mm):", self.obj_x_spin)
+        form.addRow("Center Y (mm):", self.obj_y_spin)
+        form.addRow("Scale:", self.obj_scale_spin)
+        vbox.addLayout(form)
+        return box
+
     def _build_raster_group(self) -> QGroupBox:
-        box = QGroupBox("Raster Vectorizer (PNG / JPEG)")
+        box  = QGroupBox("Raster Vectorizer (Selected Object)")
         form = QFormLayout(box)
 
         self.vec_mode_combo = QComboBox()
@@ -169,26 +263,19 @@ class SettingsPanel(QScrollArea):
         self.vec_mode_combo.addItem("Line Art Only", VECTORIZE_LINE_ONLY)
         self.vec_mode_combo.addItem("Colour Shading Only", VECTORIZE_COLOR_ONLY)
         self.vec_mode_combo.addItem("Colour-by-Number (1 to X)", VECTORIZE_CBN)
-        for i in range(self.vec_mode_combo.count()):
-            if self.vec_mode_combo.itemData(i) == self._settings.vectorize_mode:
-                self.vec_mode_combo.setCurrentIndex(i)
-                break
+        self._select_combo_data(self.vec_mode_combo, self._settings.vectorize_mode)
         self.vec_mode_combo.currentIndexChanged.connect(self._on_vec_mode_changed)
 
         self.prep_mode_combo = QComboBox()
         self.prep_mode_combo.addItem("Neural Ink (ONNX)", PREPROCESS_NEURAL)
         self.prep_mode_combo.addItem("Ink Extraction (OpenCV)", PREPROCESS_INK)
         self.prep_mode_combo.addItem("Brightness Cutoff (Classic)", PREPROCESS_BRIGHTNESS)
-        for i in range(self.prep_mode_combo.count()):
-            if self.prep_mode_combo.itemData(i) == self._settings.potrace_preprocess:
-                self.prep_mode_combo.setCurrentIndex(i)
-                break
+        self._select_combo_data(self.prep_mode_combo, self._settings.potrace_preprocess)
 
-        self.line_sens      = self._slider(1, 15, self._settings.line_art_sensitivity)
-        self.line_tex_clean = self._slider(0, 10, self._settings.line_art_texture_cleanup)
-        self.potrace_turd   = self._ispin(0, 250, self._settings.potrace_turdsize, step=5, emit=False)
-        self.potrace_alpha  = self._dspin(0.0, 1.34, 0.1, 2, self._settings.potrace_alphamax, emit=False)
-
+        self.line_sens       = self._slider(1, 15, self._settings.line_art_sensitivity)
+        self.line_tex_clean  = self._slider(0, 10, self._settings.line_art_texture_cleanup)
+        self.potrace_turd    = self._ispin(0, 250, self._settings.potrace_turdsize, step=5, emit=False)
+        self.potrace_alpha   = self._dspin(0.0, 1.34, 0.1, 2, self._settings.potrace_alphamax, emit=False)
         self.raster_colors   = self._slider(1, 12, self._settings.raster_max_colors)
         self.raster_smooth   = self._slider(1, 10, self._settings.raster_smoothing)
         self.raster_min_area = self._dspin(10.0, 1000.0, 10.0, 0, self._settings.raster_min_area_px, emit=False)
@@ -197,8 +284,8 @@ class SettingsPanel(QScrollArea):
         self.chk_ignore_white = QCheckBox("Skip White / Highlights")
         self.chk_ignore_white.setChecked(self._settings.raster_ignore_white)
 
-        btn_retrace = QPushButton("Re-Trace Image")
-        btn_retrace.clicked.connect(self._on_retrace)
+        self.btn_retrace = ProgressButton("Re-Trace Image")
+        self.btn_retrace.clicked.connect(self._on_retrace)
 
         form.addRow("Vectorize Mode:", self.vec_mode_combo)
         form.addRow("Pre-process Mode:", self.prep_mode_combo)
@@ -211,7 +298,7 @@ class SettingsPanel(QScrollArea):
         form.addRow("Min Area (px):", self.raster_min_area)
         form.addRow("Simplify (px):", self.raster_eps)
         form.addRow(self.chk_ignore_white)
-        form.addRow(btn_retrace)
+        form.addRow(self.btn_retrace)
         return box
 
     def _build_cbn_group(self) -> QGroupBox:
@@ -247,8 +334,8 @@ class SettingsPanel(QScrollArea):
         self.cbn_palette_list.itemDoubleClicked.connect(self._on_cbn_item_double_clicked)
         vbox.addWidget(self.cbn_palette_list)
 
-        cbn_btns = QHBoxLayout()
-        btn_add  = QPushButton("+ Add Colour")
+        cbn_btns  = QHBoxLayout()
+        btn_add   = QPushButton("+ Add Colour")
         btn_add.clicked.connect(self.cbn_add_color_requested.emit)
         btn_merge = QPushButton("Merge Selected...")
         btn_merge.clicked.connect(self._on_cbn_merge_clicked)
@@ -260,18 +347,18 @@ class SettingsPanel(QScrollArea):
         return self.cbn_box
 
     def _build_layers_group(self) -> QGroupBox:
-        box = QGroupBox("Colour Layers (Plot Order)")
+        box  = QGroupBox("Colour Layers (Selected Object)")
         vbox = QVBoxLayout(box)
 
         self.layer_list = QListWidget()
-        self.layer_list.setMaximumHeight(165)
+        self.layer_list.setMaximumHeight(155)
         self.layer_list.itemChanged.connect(self._on_layer_item_changed)
         self.layer_list.itemDoubleClicked.connect(self._on_layer_item_double_clicked)
         vbox.addWidget(self.layer_list)
 
-        row = QHBoxLayout()
-        btn_up = QPushButton("Up")
-        btn_down = QPushButton("Down")
+        row       = QHBoxLayout()
+        btn_up    = QPushButton("Up")
+        btn_down  = QPushButton("Down")
         btn_shade = QPushButton("Toggle Shade")
         btn_up.clicked.connect(lambda: self._move_layer(-1))
         btn_down.clicked.connect(lambda: self._move_layer(1))
@@ -281,6 +368,14 @@ class SettingsPanel(QScrollArea):
         row.addWidget(btn_shade)
         vbox.addLayout(row)
         return box
+
+    # ---- Widget Helpers ----
+
+    @staticmethod
+    def _select_combo_data(combo: QComboBox, value: str) -> None:
+        idx = combo.findData(value)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
 
     def _slider(self, mn: int, mx: int, val: int) -> QSlider:
         sl = QSlider(Qt.Horizontal)
@@ -296,8 +391,7 @@ class SettingsPanel(QScrollArea):
         sb.setSingleStep(step)
         sb.setDecimals(dec)
         sb.setValue(val)
-        if emit:
-            sb.valueChanged.connect(self._on_changed)
+        if emit: sb.valueChanged.connect(self._on_changed)
         return sb
 
     def _ispin(
@@ -307,35 +401,34 @@ class SettingsPanel(QScrollArea):
         sb.setRange(mn, mx)
         sb.setSingleStep(step)
         sb.setValue(val)
-        if emit:
-            sb.valueChanged.connect(self._on_changed)
+        if emit: sb.valueChanged.connect(self._on_changed)
         return sb
+
+    # ---- Sync & Population ----
 
     def sync_to_settings(self) -> PlotterSettings:
         """Write current UI widget values back into the PlotterSettings object."""
         s = self._settings
-        s.bed_width_mm = self.bed_w.value()
-        s.bed_height_mm = self.bed_h.value()
-        s.print_width_mm = self.print_w.value()
-        s.print_height_mm = self.print_h.value()
-        s.curve_steps = self.curve_steps.value()
-        s.enable_skirt = self.chk_skirt.isChecked()
-        s.optimize_paths = self.chk_optimize.isChecked()
-
-        s.z_draw_mm = self.z_draw.value()
-        s.z_travel_mm = self.z_travel.value()
-        s.feed_draw = self.feed_draw.value()
-        s.feed_travel = self.feed_travel.value()
-        s.feed_z = self.feed_z.value()
-
-        s.hatch_enabled        = self.chk_hatch.isChecked()
-        s.shading_mode         = str(self.shading_combo.currentData())
-        s.hatch_spacing_mm     = self.hatch_spacing.value()
-        s.hatch_angle_deg      = self.hatch_angle.value()
-        s.shading_inset_mm     = self.shading_inset.value()
-        s.vary_angle_by_region = self.chk_vary_angle.isChecked()
-        s.cross_hatch          = s.shading_mode == SHADING_CROSS
-
+        s.bed_width_mm             = self.bed_w.value()
+        s.bed_height_mm            = self.bed_h.value()
+        s.print_width_mm           = self.print_w.value()
+        s.print_height_mm          = self.print_h.value()
+        s.curve_steps              = self.curve_steps.value()
+        s.auto_center              = self.chk_auto_center.isChecked()
+        s.enable_skirt             = self.chk_skirt.isChecked()
+        s.optimize_paths           = self.chk_optimize.isChecked()
+        s.z_draw_mm                = self.z_draw.value()
+        s.z_travel_mm              = self.z_travel.value()
+        s.feed_draw                = self.feed_draw.value()
+        s.feed_travel              = self.feed_travel.value()
+        s.feed_z                   = self.feed_z.value()
+        s.hatch_enabled            = self.chk_hatch.isChecked()
+        s.shading_mode             = str(self.shading_combo.currentData())
+        s.hatch_spacing_mm         = self.hatch_spacing.value()
+        s.hatch_angle_deg          = self.hatch_angle.value()
+        s.shading_inset_mm         = self.shading_inset.value()
+        s.vary_angle_by_region     = self.chk_vary_angle.isChecked()
+        s.cross_hatch              = s.shading_mode == SHADING_CROSS
         s.vectorize_mode           = str(self.vec_mode_combo.currentData())
         s.potrace_preprocess       = str(self.prep_mode_combo.currentData())
         s.potrace_turdsize         = self.potrace_turd.value()
@@ -347,12 +440,39 @@ class SettingsPanel(QScrollArea):
         s.raster_min_area_px       = self.raster_min_area.value()
         s.raster_simplify_eps      = self.raster_eps.value()
         s.raster_ignore_white      = self.chk_ignore_white.isChecked()
-
-        s.cbn_auto_colors    = self.cbn_auto_chk.isChecked()
-        s.cbn_color_count    = self.cbn_count_spin.value()
-        s.cbn_plot_mode      = str(self.cbn_mode_combo.currentData())
-        s.cbn_include_legend = self.cbn_legend_chk.isChecked()
+        s.cbn_auto_colors          = self.cbn_auto_chk.isChecked()
+        s.cbn_color_count          = self.cbn_count_spin.value()
+        s.cbn_plot_mode            = str(self.cbn_mode_combo.currentData())
+        s.cbn_include_legend       = self.cbn_legend_chk.isChecked()
         return s
+
+    def populate_objects(self, objects: List[BedObject], selected_id: Optional[int]) -> None:
+        self._updating_objs = True
+        self.objects_list.clear()
+        sel_row = -1
+        for row, obj in enumerate(objects):
+            lock_tag = " [Locked]" if obj.locked else ""
+            item     = QListWidgetItem(f"{obj.name}{lock_tag}")
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if obj.visible else Qt.Unchecked)
+            item.setData(Qt.UserRole, obj.object_id)
+            self.objects_list.addItem(item)
+            if obj.object_id == selected_id:
+                sel_row = row
+        if sel_row >= 0:
+            self.objects_list.setCurrentRow(sel_row)
+        self._updating_objs = False
+
+    def set_object_transform_readout(self, obj: Optional[BedObject]) -> None:
+        self._updating_objs = True
+        if obj is not None:
+            self.obj_x_spin.setValue(obj.center_x_mm)
+            self.obj_y_spin.setValue(obj.center_y_mm)
+            self.obj_scale_spin.setValue(obj.scale)
+            self.chk_lock_img.blockSignals(True)
+            self.chk_lock_img.setChecked(obj.locked)
+            self.chk_lock_img.blockSignals(False)
+        self._updating_objs = False
 
     def populate_cbn_palette(self, palette) -> None:
         self._updating_layers = True
@@ -376,9 +496,62 @@ class SettingsPanel(QScrollArea):
             out[int(item.data(Qt.UserRole))] = item.checkState() == Qt.Checked
         return out
 
+    def set_boundary_size(self, bw: float, bh: float) -> None:
+        self.print_w.blockSignals(True)
+        self.print_h.blockSignals(True)
+        self.print_w.setValue(bw)
+        self.print_h.setValue(bh)
+        self.print_w.blockSignals(False)
+        self.print_h.blockSignals(False)
+
+    def set_z_draw(self, z_val: float) -> None:
+        self.z_draw.blockSignals(True)
+        self.z_draw.setValue(z_val)
+        self.z_draw.blockSignals(False)
+        self._settings.z_draw_mm = z_val
+
+    def populate_layers(self, layers: List[ColourLayer]) -> None:
+        self._updating_layers = True
+        self.layer_list.clear()
+        for idx, layer in enumerate(layers):
+            count     = len(layer.outlines) + len(layer.hatches)
+            shade_tag = "shaded" if (layer.shading_enabled and layer.regions) else "outline"
+            item      = QListWidgetItem(_swatch_icon(layer.hex_color), f"{layer.name} [{shade_tag}] ({count})")
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if layer.enabled else Qt.Unchecked)
+            item.setData(Qt.UserRole, idx)
+            item.setData(Qt.UserRole + 1, layer.shading_enabled)
+            self.layer_list.addItem(item)
+        self._updating_layers = False
+
+    def get_layer_order_and_enabled(self) -> List[tuple]:
+        out = []
+        for row in range(self.layer_list.count()):
+            item = self.layer_list.item(row)
+            out.append((int(item.data(Qt.UserRole)), item.checkState() == Qt.Checked, bool(item.data(Qt.UserRole + 1))))
+        return out
+
+    # ---- Event Slots ----
+
+    def _on_object_row_selected(self) -> None:
+        if self._updating_objs: return
+        item = self.objects_list.currentItem()
+        if item is not None:
+            self.object_selected.emit(int(item.data(Qt.UserRole)))
+
+    def _on_object_item_changed(self, item: QListWidgetItem) -> None:
+        if not self._updating_objs:
+            self.object_visibility_changed.emit(int(item.data(Qt.UserRole)), item.checkState() == Qt.Checked)
+
+    def _toggle_selected_obj_lock(self) -> None:
+        self.chk_lock_img.setChecked(not self.chk_lock_img.isChecked())
+
+    def _on_obj_transform_spin(self) -> None:
+        if not self._updating_objs:
+            self.object_transform_edited.emit(self.obj_x_spin.value(), self.obj_y_spin.value(), self.obj_scale_spin.value())
+
     def _on_vec_mode_changed(self) -> None:
-        is_cbn = str(self.vec_mode_combo.currentData()) == VECTORIZE_CBN
-        self.cbn_box.setVisible(is_cbn)
+        self.cbn_box.setVisible(str(self.vec_mode_combo.currentData()) == VECTORIZE_CBN)
 
     def _on_cbn_auto_toggled(self, checked: bool) -> None:
         self.cbn_count_spin.setEnabled(not checked)
@@ -398,69 +571,19 @@ class SettingsPanel(QScrollArea):
         if item is not None:
             self.cbn_merge_requested.emit(int(item.data(Qt.UserRole)))
 
-    def set_boundary_size(self, bw: float, bh: float) -> None:
-        self.print_w.blockSignals(True)
-        self.print_h.blockSignals(True)
-        self.print_w.setValue(bw)
-        self.print_h.setValue(bh)
-        self.print_w.blockSignals(False)
-        self.print_h.blockSignals(False)
-
-    def set_z_draw(self, z_val: float) -> None:
-        self.z_draw.blockSignals(True)
-        self.z_draw.setValue(z_val)
-        self.z_draw.blockSignals(False)
-        self._settings.z_draw_mm = z_val
-
-    def populate_layers(self, layers: List[ColourLayer]) -> None:
-        self._updating_layers = True
-        self.layer_list.clear()
-        for idx, layer in enumerate(layers):
-            count = len(layer.outlines) + len(layer.hatches)
-            shade_tag = "shaded" if (layer.shading_enabled and layer.regions) else "outline"
-            item = QListWidgetItem(
-                _swatch_icon(layer.hex_color),
-                f"{layer.name} [{shade_tag}] ({count})",
-            )
-            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-            item.setCheckState(Qt.Checked if layer.enabled else Qt.Unchecked)
-            item.setData(Qt.UserRole, idx)
-            item.setData(Qt.UserRole + 1, layer.shading_enabled)
-            self.layer_list.addItem(item)
-        self._updating_layers = False
-
-    def get_layer_order_and_enabled(self) -> List[tuple]:
-        """Return list of (original_index, enabled_bool, shading_enabled_bool) in UI order."""
-        out = []
-        for row in range(self.layer_list.count()):
-            item = self.layer_list.item(row)
-            out.append(
-                (
-                    int(item.data(Qt.UserRole)),
-                    item.checkState() == Qt.Checked,
-                    bool(item.data(Qt.UserRole + 1)),
-                )
-            )
-        return out
-
     def _toggle_selected_layer_shading(self) -> None:
         row = self.layer_list.currentRow()
-        if row < 0:
-            return
+        if row < 0: return
         item = self.layer_list.item(row)
-        cur = bool(item.data(Qt.UserRole + 1))
         self._updating_layers = True
-        item.setData(Qt.UserRole + 1, not cur)
+        item.setData(Qt.UserRole + 1, not bool(item.data(Qt.UserRole + 1)))
         self._updating_layers = False
         self.layers_changed.emit()
 
     def _move_layer(self, delta: int) -> None:
-        row = self.layer_list.currentRow()
-        if row < 0:
-            return
+        row     = self.layer_list.currentRow()
         new_row = row + delta
-        if not (0 <= new_row < self.layer_list.count()):
-            return
+        if row < 0 or not (0 <= new_row < self.layer_list.count()): return
         self._updating_layers = True
         item = self.layer_list.takeItem(row)
         self.layer_list.insertItem(new_row, item)
