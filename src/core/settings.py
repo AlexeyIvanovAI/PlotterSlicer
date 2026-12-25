@@ -7,10 +7,11 @@ from typing import List, Optional, Tuple
 Point2D = Tuple[float, float]
 
 
-SHADING_SQUIGGLE = "continuous_squiggle"
+SHADING_SQUIGGLE   = "continuous_squiggle"
 SHADING_SERPENTINE = "serpentine_hatch"
-SHADING_STANDARD = "standard_hatch"
-SHADING_CROSS = "cross_hatch"
+SHADING_STANDARD   = "standard_hatch"
+SHADING_CROSS      = "cross_hatch"
+SHADING_SOLID      = "solid_fill"
 
 VECTORIZE_LINE_AND_COLOR = "line_and_color"
 VECTORIZE_LINE_ONLY      = "line_only"
@@ -71,7 +72,14 @@ class PlotterSettings:
     cross_hatch:                bool  = False
     cross_hatch_dark_threshold: float = 0.45
 
-    # Two-pass raster-to-vector tracing (PNG / JPEG)
+    # Stackable raster trace passes
+    pass_neural_ink:         bool = True
+    pass_opencv_ink:         bool = False
+    pass_brightness_shadows: bool = False
+    pass_color_regions:      bool = True
+    pass_cbn_labels:         bool = False
+
+    # Raster-to-vector tracing parameters (PNG / JPEG)
     vectorize_mode:           str   = VECTORIZE_LINE_AND_COLOR
     potrace_preprocess:       str   = PREPROCESS_NEURAL
     potrace_turdsize:         int   = 25
@@ -81,11 +89,12 @@ class PlotterSettings:
     line_art_texture_cleanup: int   = 4
     line_art_min_length_px:   float = 6.0
     raster_max_colors:        int   = 5
+    colour_chroma_weight:     float = 1.6
     raster_smoothing:         int   = 5
     raster_simplify_eps:      float = 1.5
     raster_min_area_px:       float = 80.0
     raster_ignore_white:      bool  = True
-    raster_white_threshold:   int   = 230
+    raster_white_threshold:   int   = 235
 
     # Colour-by-Number settings
     cbn_auto_colors:    bool = True
@@ -139,12 +148,16 @@ class ColourLayer:
 
     name:            str
     hex_color:       str
-    enabled:         bool            = True
-    shading_enabled: bool            = True
-    spacing_scale:   float           = 1.0
-    outlines:        List[Polyline]  = field(default_factory=list)
+    enabled:         bool               = True
+    shading_enabled: bool               = True
+    spacing_scale:   float              = 1.0
+    shading_mode:    Optional[str]      = None
+    spacing_mm:      Optional[float]    = None
+    angle_deg:       Optional[float]    = None
+    draw_outlines:   bool               = True
+    outlines:        List[Polyline]     = field(default_factory=list)
     regions:         List[FilledRegion] = field(default_factory=list)
-    hatches:         List[Polyline]  = field(default_factory=list)
+    hatches:         List[Polyline]     = field(default_factory=list)
 
     def all_polylines(self) -> List[Polyline]:
         return list(self.outlines) + list(self.hatches)

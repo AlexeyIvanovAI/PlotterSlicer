@@ -68,6 +68,18 @@ def init_object_placement(obj: BedObject, global_settings: PlotterSettings) -> N
     obj.center_y_mm = bcy
 
 
+def _sync_layer_outlines(layers: List[ColourLayer], slice_mode: bool) -> None:
+    """Apply per-layer draw_outlines on slice; show region borders in Prepare so colours are visible."""
+    from src.core.settings import Polyline
+    for lyr in layers:
+        if not lyr.regions:
+            continue
+        if slice_mode and not lyr.draw_outlines:
+            lyr.outlines = []
+        elif (lyr.draw_outlines or not slice_mode) and not lyr.outlines:
+            lyr.outlines = [Polyline(points=r.exterior, is_closed=True) for r in lyr.regions if len(r.exterior) >= 3]
+
+
 def _build_single_object(
     obj: BedObject, global_settings: PlotterSettings, slice_mode: bool
 ) -> Tuple[List[ColourLayer], Optional[Tuple[float, float, float, float]], List[Tuple[int, int, List[Point2D], List[List[Point2D]]]]]:
@@ -80,6 +92,7 @@ def _build_single_object(
         return job.layers, job.bed_bounds, tagged
 
     bed_layers, bed_bounds = transform_layers_to_bed(obj.raw_layers, eff)
+    _sync_layer_outlines(bed_layers, slice_mode=slice_mode)
     if not slice_mode:
         return bed_layers, bed_bounds, []
 
@@ -88,6 +101,11 @@ def _build_single_object(
     for lyr in bed_layers:
         lyr.hatches = generate_layer_hatches(lyr, eff, single_layer=single_layer)
     return bed_layers, compute_bounds(bed_layers), []
+
+
+def _is_ink_layer(name: str) -> bool:
+    low = name.lower()
+    return "line art" in low or "ink" in low or "shadow" in low
 
 
 def _merge_plate_layers(
@@ -104,15 +122,19 @@ def _merge_plate_layers(
                 enabled=True,
                 shading_enabled=lyr.shading_enabled,
                 spacing_scale=lyr.spacing_scale,
+                shading_mode=lyr.shading_mode,
+                spacing_mm=lyr.spacing_mm,
+                angle_deg=lyr.angle_deg,
+                draw_outlines=lyr.draw_outlines,
             )
         dst = grouped[key]
         dst.outlines.extend(lyr.outlines)
         dst.regions.extend(lyr.regions)
         dst.hatches.extend(lyr.hatches)
 
-    # Keep black line-art layers last so ink draws cleanly on top of colour fills.
-    normal = [l for l in grouped.values() if not l.name.lower().startswith("line art")]
-    inks   = [l for l in grouped.values() if l.name.lower().startswith("line art")]
+    # Keep black ink/shadow layers last so they plot cleanly on top of colour fills.
+    normal = [l for l in grouped.values() if not _is_ink_layer(l.name)]
+    inks   = [l for l in grouped.values() if _is_ink_layer(l.name)]
     merged = normal + inks
 
     if slice_mode and settings.optimize_paths:

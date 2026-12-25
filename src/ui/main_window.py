@@ -133,6 +133,9 @@ class MainWindow(QMainWindow):
         self.settings_panel.cbn_color_edit_requested.connect(self._on_cbn_color_edit)
         self.settings_panel.cbn_add_color_requested.connect(self._on_cbn_add_color)
         self.settings_panel.layer_color_edit_requested.connect(self._on_layer_color_edit)
+        self.settings_panel.layer_selected.connect(self._on_layer_selected)
+        self.settings_panel.layer_props_changed.connect(self._on_layer_props_changed)
+        self.settings_panel.layer_merge_requested.connect(self._on_layer_merge)
         self.settings_panel.add_object_requested.connect(self.open_file_dialog)
         self.settings_panel.delete_object_requested.connect(self.delete_selected_object)
         self.settings_panel.lock_object_toggled.connect(self._toggle_lock_image)
@@ -471,6 +474,41 @@ class MainWindow(QMainWindow):
         col = QColorDialog.getColor(QColor(lyr.hex_color), self, f"Pick Pen Colour for {lyr.name}")
         if not col.isValid(): return
         lyr.hex_color = col.name().upper()
+        self._refresh_object_sidebar()
+        self._rebuild_plate(slice_mode=False, fit=False)
+
+    def _on_layer_selected(self, row: int) -> None:
+        obj = self._selected_object()
+        lyr = obj.raw_layers[row] if (obj is not None and 0 <= row < len(obj.raw_layers)) else None
+        self.settings_panel.load_selected_layer_controls(lyr)
+
+    def _on_layer_props_changed(self, row: int, props: dict) -> None:
+        obj = self._selected_object()
+        if obj is None or not (0 <= row < len(obj.raw_layers)):
+            return
+        lyr               = obj.raw_layers[row]
+        lyr.shading_mode  = props["shading_mode"]
+        lyr.spacing_mm    = props["spacing_mm"]
+        lyr.angle_deg     = props["angle_deg"]
+        lyr.draw_outlines = props["draw_outlines"]
+        self._rebuild_plate(slice_mode=False, fit=False)
+
+    def _on_layer_merge(self, src_row: int) -> None:
+        obj = self._selected_object()
+        if obj is None or not (0 <= src_row < len(obj.raw_layers)) or len(obj.raw_layers) < 2:
+            return
+        choices = [f"{i}: {l.name}" for i, l in enumerate(obj.raw_layers) if i != src_row]
+        choice, ok = QInputDialog.getItem(
+            self, "Merge Layer", f"Merge '{obj.raw_layers[src_row].name}' into:", choices, 0, False
+        )
+        if not ok: return
+        dst_row = int(choice.split(":", 1)[0])
+        src_lyr = obj.raw_layers[src_row]
+        dst_lyr = obj.raw_layers[dst_row]
+        dst_lyr.outlines.extend(src_lyr.outlines)
+        dst_lyr.regions.extend(src_lyr.regions)
+        dst_lyr.hatches.extend(src_lyr.hatches)
+        obj.raw_layers.pop(src_row)
         self._refresh_object_sidebar()
         self._rebuild_plate(slice_mode=False, fit=False)
 

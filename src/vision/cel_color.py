@@ -89,12 +89,15 @@ def _mask_to_layer(
     r, g, b   = rgb
     hex_color = f"#{r:02X}{g:02X}{b:02X}"
     lum_01    = _rgb_luminance(rgb)
+    from src.vision.colour_by_number import describe_hex_color
+    label = describe_hex_color(hex_color)
     return ColourLayer(
-        name=f"Tone {hex_color}",
+        name=f"{label} ({hex_color})",
         hex_color=hex_color,
         enabled=True,
         shading_enabled=True,
         spacing_scale=_tone_spacing_scale(lum_01),
+        draw_outlines=keep_outlines,
         outlines=outlines,
         regions=regions,
     )
@@ -106,21 +109,28 @@ def extract_cel_color_layers(
     keep_outlines: bool = False,
     ink_mask: Optional[np.ndarray] = None,
 ) -> List[ColourLayer]:
-    """Smooth gradients, quantize in CIELAB, wall with ink_mask, and map tone to shading."""
+    """Smooth gradients, chroma-weight CIELAB k-means, wall with ink_mask, and map tone to shading."""
     bgr    = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
     smooth = max(1, min(10, int(settings.raster_smoothing)))
     sp, sr = 8 + smooth * 2, 16 + smooth * 4
 
-    # Flatten sky/concrete gradients into clean tonal zones before clustering.
     smoothed_bgr = cv2.pyrMeanShiftFiltering(bgr, sp=sp, sr=sr, maxLevel=1)
     lab          = cv2.cvtColor(smoothed_bgr, cv2.COLOR_BGR2LAB)
 
-    k_req = max(1, min(12, int(settings.raster_max_colors)))
-    k     = k_req + (1 if settings.raster_ignore_white else 0)
+    k_req    = max(1, min(12, int(settings.raster_max_colors)))
+    k        = k_req + (1 if settings.raster_ignore_white else 0)
+    chroma_w = max(0.5, min(3.0, float(settings.colour_chroma_weight)))
 
-    pixels_lab             = lab.reshape((-1, 3)).astype(np.float32)
+    pixels_lab       = lab.reshape((-1, 3)).astype(np.float32)
+    pixels_lab[:, 1] = 128.0 + (pixels_lab[:, 1] - 128.0) * chroma_w
+    pixels_lab[:, 2] = 128.0 + (pixels_lab[:, 2] - 128.0) * chroma_w
+
     criteria               = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 25, 1.0)
     _, labels, centers_lab = cv2.kmeans(pixels_lab, k, None, criteria, 3, cv2.KMEANS_PP_CENTERS)
+
+    # Un-weight a/b centers back to true CIELAB before converting to RGB swatches.
+    centers_lab[:, 1] = 128.0 + (centers_lab[:, 1] - 128.0) / chroma_w
+    centers_lab[:, 2] = 128.0 + (centers_lab[:, 2] - 128.0) / chroma_w
 
     labels_2d      = labels.reshape(rgb.shape[:2])
     centers_lab_u8 = np.clip(np.round(centers_lab), 0, 255).astype(np.uint8).reshape((1, k, 3))

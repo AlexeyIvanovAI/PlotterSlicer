@@ -27,17 +27,11 @@ from src.core.plate import BedObject
 from src.core.settings import (
     CBN_MODE_COLOURING_PAGE,
     CBN_MODE_MULTI_PEN,
-    PREPROCESS_BRIGHTNESS,
-    PREPROCESS_INK,
-    PREPROCESS_NEURAL,
     SHADING_CROSS,
     SHADING_SERPENTINE,
+    SHADING_SOLID,
     SHADING_SQUIGGLE,
     SHADING_STANDARD,
-    VECTORIZE_CBN,
-    VECTORIZE_COLOR_ONLY,
-    VECTORIZE_LINE_AND_COLOR,
-    VECTORIZE_LINE_ONLY,
     ColourLayer,
     PlotterSettings,
 )
@@ -75,6 +69,9 @@ class SettingsPanel(QWidget):
     cbn_color_edit_requested   = Signal(int)
     cbn_add_color_requested    = Signal()
     layer_color_edit_requested = Signal(int)
+    layer_props_changed        = Signal(int, dict)
+    layer_merge_requested      = Signal(int)
+    layer_selected             = Signal(int)
 
     add_object_requested        = Signal()
     delete_object_requested     = Signal()
@@ -256,27 +253,31 @@ class SettingsPanel(QWidget):
 
     def _build_raster_group(self) -> QGroupBox:
         box  = QGroupBox("Raster Vectorizer (Selected Object)")
-        form = QFormLayout(box)
+        vbox = QVBoxLayout(box)
 
-        self.vec_mode_combo = QComboBox()
-        self.vec_mode_combo.addItem("Line Art + Colour Shading (Default)", VECTORIZE_LINE_AND_COLOR)
-        self.vec_mode_combo.addItem("Line Art Only", VECTORIZE_LINE_ONLY)
-        self.vec_mode_combo.addItem("Colour Shading Only", VECTORIZE_COLOR_ONLY)
-        self.vec_mode_combo.addItem("Colour-by-Number (1 to X)", VECTORIZE_CBN)
-        self._select_combo_data(self.vec_mode_combo, self._settings.vectorize_mode)
-        self.vec_mode_combo.currentIndexChanged.connect(self._on_vec_mode_changed)
+        self.chk_pass_neural  = QCheckBox("Neural Ink (ONNX)")
+        self.chk_pass_opencv  = QCheckBox("OpenCV Ink (Fine Details)")
+        self.chk_pass_shadows = QCheckBox("Brightness Cutoff (Bold Shadows)")
+        self.chk_pass_color   = QCheckBox("Colour Regions (Shading)")
+        self.chk_pass_cbn     = QCheckBox("Colour-by-Number Labels (1-X)")
 
-        self.prep_mode_combo = QComboBox()
-        self.prep_mode_combo.addItem("Neural Ink (ONNX)", PREPROCESS_NEURAL)
-        self.prep_mode_combo.addItem("Ink Extraction (OpenCV)", PREPROCESS_INK)
-        self.prep_mode_combo.addItem("Brightness Cutoff (Classic)", PREPROCESS_BRIGHTNESS)
-        self._select_combo_data(self.prep_mode_combo, self._settings.potrace_preprocess)
+        self.chk_pass_neural.setChecked(self._settings.pass_neural_ink)
+        self.chk_pass_opencv.setChecked(self._settings.pass_opencv_ink)
+        self.chk_pass_shadows.setChecked(self._settings.pass_brightness_shadows)
+        self.chk_pass_color.setChecked(self._settings.pass_color_regions)
+        self.chk_pass_cbn.setChecked(self._settings.pass_cbn_labels)
 
+        for chk in (self.chk_pass_neural, self.chk_pass_opencv, self.chk_pass_shadows, self.chk_pass_color, self.chk_pass_cbn):
+            vbox.addWidget(chk)
+
+        form = QFormLayout()
         self.line_sens       = self._slider(1, 15, self._settings.line_art_sensitivity)
         self.line_tex_clean  = self._slider(0, 10, self._settings.line_art_texture_cleanup)
         self.potrace_turd    = self._ispin(0, 250, self._settings.potrace_turdsize, step=5, emit=False)
         self.potrace_alpha   = self._dspin(0.0, 1.34, 0.1, 2, self._settings.potrace_alphamax, emit=False)
         self.raster_colors   = self._slider(1, 12, self._settings.raster_max_colors)
+        self.chroma_weight   = self._dspin(0.5, 3.0, 0.1, 1, self._settings.colour_chroma_weight, emit=False)
+        self.white_cutoff    = self._ispin(150, 255, self._settings.raster_white_threshold, step=5, emit=False)
         self.raster_smooth   = self._slider(1, 10, self._settings.raster_smoothing)
         self.raster_min_area = self._dspin(10.0, 1000.0, 10.0, 0, self._settings.raster_min_area_px, emit=False)
         self.raster_eps      = self._dspin(0.3, 10.0, 0.2, 2, self._settings.raster_simplify_eps, emit=False)
@@ -287,18 +288,19 @@ class SettingsPanel(QWidget):
         self.btn_retrace = ProgressButton("Re-Trace Image")
         self.btn_retrace.clicked.connect(self._on_retrace)
 
-        form.addRow("Vectorize Mode:", self.vec_mode_combo)
-        form.addRow("Pre-process Mode:", self.prep_mode_combo)
         form.addRow("Threshold / Sens:", self.line_sens)
         form.addRow("Texture Cleanup:", self.line_tex_clean)
         form.addRow("Speckle (turdsize):", self.potrace_turd)
         form.addRow("Smooth (alphamax):", self.potrace_alpha)
         form.addRow("Max Colours:", self.raster_colors)
+        form.addRow("Chroma Weight:", self.chroma_weight)
+        form.addRow("White Cutoff:", self.white_cutoff)
         form.addRow("Smoothing:", self.raster_smooth)
-        form.addRow("Min Area (px):", self.raster_min_area)
+        form.addRow("Min Region Area:", self.raster_min_area)
         form.addRow("Simplify (px):", self.raster_eps)
         form.addRow(self.chk_ignore_white)
-        form.addRow(self.btn_retrace)
+        vbox.addLayout(form)
+        vbox.addWidget(self.btn_retrace)
         return box
 
     def _build_cbn_group(self) -> QGroupBox:
@@ -343,7 +345,7 @@ class SettingsPanel(QWidget):
         cbn_btns.addWidget(btn_merge)
         vbox.addLayout(cbn_btns)
 
-        self.cbn_box.setVisible(self._settings.vectorize_mode == VECTORIZE_CBN)
+        self.cbn_box.setVisible(False)
         return self.cbn_box
 
     def _build_layers_group(self) -> QGroupBox:
@@ -351,9 +353,10 @@ class SettingsPanel(QWidget):
         vbox = QVBoxLayout(box)
 
         self.layer_list = QListWidget()
-        self.layer_list.setMaximumHeight(155)
+        self.layer_list.setMaximumHeight(145)
         self.layer_list.itemChanged.connect(self._on_layer_item_changed)
         self.layer_list.itemDoubleClicked.connect(self._on_layer_item_double_clicked)
+        self.layer_list.currentRowChanged.connect(self._on_layer_row_changed)
         vbox.addWidget(self.layer_list)
 
         row       = QHBoxLayout()
@@ -367,6 +370,46 @@ class SettingsPanel(QWidget):
         row.addWidget(btn_down)
         row.addWidget(btn_shade)
         vbox.addLayout(row)
+
+        # Compact Selected Layer Controls bar
+        self.layer_ctrl_box = QGroupBox("Selected Layer Controls")
+        ctrl_v              = QVBoxLayout(self.layer_ctrl_box)
+        top_row             = QHBoxLayout()
+        self.btn_layer_swatch = QPushButton("Pick Colour")
+        self.btn_layer_swatch.clicked.connect(self._on_swatch_btn_clicked)
+        self.btn_layer_merge  = QPushButton("Merge Into...")
+        self.btn_layer_merge.clicked.connect(self._on_layer_merge_clicked)
+        top_row.addWidget(self.btn_layer_swatch)
+        top_row.addWidget(self.btn_layer_merge)
+        ctrl_v.addLayout(top_row)
+
+        cform = QFormLayout()
+        self.layer_fill_combo = QComboBox()
+        self.layer_fill_combo.addItem("Global Default", "")
+        self.layer_fill_combo.addItem("Continuous Squiggle", SHADING_SQUIGGLE)
+        self.layer_fill_combo.addItem("Serpentine Hatch", SHADING_SERPENTINE)
+        self.layer_fill_combo.addItem("Standard Hatch", SHADING_STANDARD)
+        self.layer_fill_combo.addItem("Cross-Hatch", SHADING_CROSS)
+        self.layer_fill_combo.addItem("Solid Fill", SHADING_SOLID)
+        self.layer_fill_combo.currentIndexChanged.connect(self._on_layer_ctrl_edited)
+
+        self.layer_spacing_spin = self._dspin(0.0, 10.0, 0.1, 2, 0.0, emit=False)
+        self.layer_spacing_spin.setSpecialValueText("Global")
+        self.layer_spacing_spin.valueChanged.connect(self._on_layer_ctrl_edited)
+
+        self.layer_angle_spin = self._dspin(0.0, 180.0, 15.0, 1, 45.0, emit=False)
+        self.layer_angle_spin.valueChanged.connect(self._on_layer_ctrl_edited)
+
+        self.chk_layer_border = QCheckBox("Draw Border")
+        self.chk_layer_border.toggled.connect(self._on_layer_ctrl_edited)
+
+        cform.addRow("Fill Mode:", self.layer_fill_combo)
+        cform.addRow("Spacing (mm):", self.layer_spacing_spin)
+        cform.addRow("Angle (deg):", self.layer_angle_spin)
+        cform.addRow(self.chk_layer_border)
+        ctrl_v.addLayout(cform)
+        self.layer_ctrl_box.setEnabled(False)
+        vbox.addWidget(self.layer_ctrl_box)
         return box
 
     # ---- Widget Helpers ----
@@ -429,13 +472,18 @@ class SettingsPanel(QWidget):
         s.shading_inset_mm         = self.shading_inset.value()
         s.vary_angle_by_region     = self.chk_vary_angle.isChecked()
         s.cross_hatch              = s.shading_mode == SHADING_CROSS
-        s.vectorize_mode           = str(self.vec_mode_combo.currentData())
-        s.potrace_preprocess       = str(self.prep_mode_combo.currentData())
+        s.pass_neural_ink          = self.chk_pass_neural.isChecked()
+        s.pass_opencv_ink          = self.chk_pass_opencv.isChecked()
+        s.pass_brightness_shadows  = self.chk_pass_shadows.isChecked()
+        s.pass_color_regions       = self.chk_pass_color.isChecked()
+        s.pass_cbn_labels          = self.chk_pass_cbn.isChecked()
         s.potrace_turdsize         = self.potrace_turd.value()
         s.potrace_alphamax         = self.potrace_alpha.value()
         s.line_art_sensitivity     = self.line_sens.value()
         s.line_art_texture_cleanup = self.line_tex_clean.value()
         s.raster_max_colors        = self.raster_colors.value()
+        s.colour_chroma_weight     = self.chroma_weight.value()
+        s.raster_white_threshold   = self.white_cutoff.value()
         s.raster_smoothing         = self.raster_smooth.value()
         s.raster_min_area_px       = self.raster_min_area.value()
         s.raster_simplify_eps      = self.raster_eps.value()
@@ -510,11 +558,12 @@ class SettingsPanel(QWidget):
         self.z_draw.blockSignals(False)
         self._settings.z_draw_mm = z_val
 
-    def populate_layers(self, layers: List[ColourLayer]) -> None:
+    def populate_layers(self, layers: List[ColourLayer], select_row: int = -1) -> None:
         self._updating_layers = True
+        prev_row = self.layer_list.currentRow()
         self.layer_list.clear()
         for idx, layer in enumerate(layers):
-            count     = len(layer.outlines) + len(layer.hatches)
+            count     = len(layer.outlines) + len(layer.regions)
             shade_tag = "shaded" if (layer.shading_enabled and layer.regions) else "outline"
             item      = QListWidgetItem(_swatch_icon(layer.hex_color), f"{layer.name} [{shade_tag}] ({count})")
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
@@ -522,6 +571,22 @@ class SettingsPanel(QWidget):
             item.setData(Qt.UserRole, idx)
             item.setData(Qt.UserRole + 1, layer.shading_enabled)
             self.layer_list.addItem(item)
+        target = select_row if 0 <= select_row < len(layers) else (prev_row if 0 <= prev_row < len(layers) else (0 if layers else -1))
+        if target >= 0:
+            self.layer_list.setCurrentRow(target)
+        self._updating_layers = False
+        self.load_selected_layer_controls(layers[target] if target >= 0 else None)
+
+    def load_selected_layer_controls(self, layer: Optional[ColourLayer]) -> None:
+        self._updating_layers = True
+        self.layer_ctrl_box.setEnabled(layer is not None)
+        if layer is not None:
+            self.btn_layer_swatch.setIcon(_swatch_icon(layer.hex_color))
+            self.btn_layer_swatch.setText(layer.hex_color)
+            self._select_combo_data(self.layer_fill_combo, layer.shading_mode or "")
+            self.layer_spacing_spin.setValue(layer.spacing_mm if layer.spacing_mm is not None else 0.0)
+            self.layer_angle_spin.setValue(layer.angle_deg if layer.angle_deg is not None else self._settings.hatch_angle_deg)
+            self.chk_layer_border.setChecked(layer.draw_outlines)
         self._updating_layers = False
 
     def get_layer_order_and_enabled(self) -> List[tuple]:
@@ -550,9 +615,6 @@ class SettingsPanel(QWidget):
         if not self._updating_objs:
             self.object_transform_edited.emit(self.obj_x_spin.value(), self.obj_y_spin.value(), self.obj_scale_spin.value())
 
-    def _on_vec_mode_changed(self) -> None:
-        self.cbn_box.setVisible(str(self.vec_mode_combo.currentData()) == VECTORIZE_CBN)
-
     def _on_cbn_auto_toggled(self, checked: bool) -> None:
         self.cbn_count_spin.setEnabled(not checked)
 
@@ -565,6 +627,34 @@ class SettingsPanel(QWidget):
 
     def _on_layer_item_double_clicked(self, item: QListWidgetItem) -> None:
         self.layer_color_edit_requested.emit(int(item.data(Qt.UserRole)))
+
+    def _on_layer_row_changed(self, row: int) -> None:
+        if not self._updating_layers and row >= 0:
+            self.layer_selected.emit(row)
+
+    def _on_swatch_btn_clicked(self) -> None:
+        row = self.layer_list.currentRow()
+        if row >= 0:
+            self.layer_color_edit_requested.emit(row)
+
+    def _on_layer_merge_clicked(self) -> None:
+        row = self.layer_list.currentRow()
+        if row >= 0:
+            self.layer_merge_requested.emit(row)
+
+    def _on_layer_ctrl_edited(self) -> None:
+        if self._updating_layers: return
+        row = self.layer_list.currentRow()
+        if row < 0: return
+        mode_val = str(self.layer_fill_combo.currentData())
+        sp_val   = self.layer_spacing_spin.value()
+        props    = {
+            "shading_mode":  mode_val if mode_val else None,
+            "spacing_mm":    sp_val if sp_val > 0.0 else None,
+            "angle_deg":     self.layer_angle_spin.value(),
+            "draw_outlines": self.chk_layer_border.isChecked(),
+        }
+        self.layer_props_changed.emit(row, props)
 
     def _on_cbn_merge_clicked(self) -> None:
         item = self.cbn_palette_list.currentItem()

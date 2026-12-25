@@ -80,13 +80,6 @@ class TraceWorker(QThread):
                 self.finished_trace.emit(self._obj_id, layers, None)
                 return
 
-            if self._settings.vectorize_mode == VECTORIZE_CBN:
-                self.progress.emit(10, "Tracing: Loading image (10%)")
-                rgb = _load_rgb_array(self._path)
-                doc = generate_cbn_document(rgb, self._path, self._settings, progress_cb=self.progress.emit)
-                self.finished_trace.emit(self._obj_id, [], doc)
-                return
-
             layers = trace_raster_image(self._path, self._settings, progress_cb=self.progress.emit)
             self.finished_trace.emit(self._obj_id, layers, None)
         except Exception as exc:

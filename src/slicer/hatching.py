@@ -11,6 +11,7 @@ from shapely.geometry import GeometryCollection, LineString, MultiLineString, Po
 from src.core.settings import (
     SHADING_CROSS,
     SHADING_SERPENTINE,
+    SHADING_SOLID,
     SHADING_SQUIGGLE,
     SHADING_STANDARD,
     ColourLayer,
@@ -246,19 +247,26 @@ def generate_layer_hatches(
     if not settings.hatch_enabled or not layer.shading_enabled or not layer.regions:
         return []
 
-    mode = settings.shading_mode
+    mode = layer.shading_mode if layer.shading_mode is not None else settings.shading_mode
     if settings.cross_hatch and mode == SHADING_STANDARD:
         mode = SHADING_CROSS
 
-    inset_mm      = max(0.0, float(settings.shading_inset_mm))
-    spacing_mm    = max(0.25, float(settings.hatch_spacing_mm) * max(0.3, float(layer.spacing_scale)))
+    inset_mm = max(0.0, float(settings.shading_inset_mm))
+    if layer.spacing_mm is not None and layer.spacing_mm > 0.0:
+        spacing_mm = max(0.2, float(layer.spacing_mm))
+    else:
+        spacing_mm = max(0.25, float(settings.hatch_spacing_mm) * max(0.3, float(layer.spacing_scale)))
+
+    if mode == SHADING_SOLID:
+        mode       = SHADING_SERPENTINE
+        spacing_mm = min(spacing_mm, 0.35)
+
+    base_angle    = float(layer.angle_deg) if layer.angle_deg is not None else float(settings.hatch_angle_deg)
     angle_offsets = (0.0, 35.0, -35.0, 70.0)
     hatches: List[Polyline] = []
 
     for reg_idx, reg in enumerate(layer.regions):
-        angle = settings.hatch_angle_deg
-        if settings.vary_angle_by_region:
-            angle = (angle + angle_offsets[reg_idx % len(angle_offsets)]) % 180.0
+        angle = (base_angle + angle_offsets[reg_idx % len(angle_offsets)]) % 180.0 if settings.vary_angle_by_region else base_angle
         for poly in _region_to_inset_polygons(reg, inset_mm):
             hatches.extend(
                 _hatch_polygon(
