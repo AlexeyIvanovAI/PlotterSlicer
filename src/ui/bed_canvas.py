@@ -5,7 +5,16 @@ import math
 from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QMouseEvent, QPainter, QPainterPath, QPen, QWheelEvent
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QContextMenuEvent,
+    QMouseEvent,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QWheelEvent,
+)
 from PySide6.QtWidgets import QGraphicsScene, QGraphicsView
 from shapely.geometry import Point, Polygon
 
@@ -15,11 +24,12 @@ from src.core.settings import PlotJob, PlotterSettings, Point2D
 class BedCanvas(QGraphicsView):
     """Zoomable, pannable 2D bed canvas supporting Prepare layout editing and Sliced preview."""
 
-    object_selected  = Signal(int)
-    region_clicked   = Signal(int, int)
-    artwork_moved    = Signal(int, float, float)
-    artwork_scaled   = Signal(int, float, float, float)
-    boundary_changed = Signal(float, float, float, float)
+    object_selected     = Signal(int)
+    region_clicked      = Signal(int, int)
+    region_context_menu = Signal(int, int, int, QPoint)
+    artwork_moved       = Signal(int, float, float)
+    artwork_scaled      = Signal(int, float, float, float)
+    boundary_changed    = Signal(float, float, float, float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -41,6 +51,7 @@ class BedCanvas(QGraphicsView):
         self._obj_locked:      Dict[int, bool]                              = {}
         self._selected_obj_id: Optional[int]                                = None
         self._cbn_hits:        List[Tuple[int, int, Polygon]]               = []
+        self._region_hits:     List[Tuple[int, int, int, Polygon]]          = []
 
         self._press_pos:      Optional[QPoint]                 = None
         self._drag_mode:      Optional[str]                    = None
@@ -65,6 +76,31 @@ class BedCanvas(QGraphicsView):
         self._obj_bounds      = dict(obj_bounds)
         self._selected_obj_id = selected_id
         self._obj_locked      = dict(obj_locked)
+
+    def set_region_hit_polys(self, hit_polys: List[Tuple[int, int, int, List[Point2D], List[List[Point2D]]]]) -> None:
+        hits: List[Tuple[int, int, int, Polygon]] = []
+        for oid, lyr_idx, rid, ext, holes in hit_polys:
+            if len(ext) < 3: continue
+            valid_holes = [h for h in holes if len(h) >= 3]
+            poly        = Polygon(ext, valid_holes)
+            if not poly.is_valid:
+                poly = poly.buffer(0)
+            if not poly.is_empty:
+                hits.append((oid, lyr_idx, rid, poly))
+        self._region_hits = hits
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        if not self._prepare_mode or not self._region_hits or self._last_settings is None:
+            return
+        bx, by  = self._to_bed(event.pos())
+        pt      = Point(bx, by)
+        matches = [(poly.area, oid, lyr_idx, rid) for oid, lyr_idx, rid, poly in self._region_hits if poly.contains(pt)]
+        if not matches:
+            return
+        matches.sort(key=lambda item: item[0])
+        _area, oid, lyr_idx, rid = matches[0]
+        self.region_context_menu.emit(oid, lyr_idx, rid, event.globalPos())
+        event.accept()
 
     def set_cbn_hit_polys(self, hit_polys: List[Tuple[int, int, List[Point2D], List[List[Point2D]]]]) -> None:
         hits: List[Tuple[int, int, Polygon]] = []

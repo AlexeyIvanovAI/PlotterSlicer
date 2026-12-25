@@ -45,33 +45,50 @@ def _tone_spacing_scale(lum_01: float) -> float:
     return 1.55
 
 
+def _region_pole(mask_shape: tuple, ext_cnt: np.ndarray, hole_cnts: List[np.ndarray]) -> Tuple[Point2D, float]:
+    reg_mask = np.zeros(mask_shape, dtype=np.uint8)
+    cv2.drawContours(reg_mask, [ext_cnt], -1, 255, thickness=-1)
+    if hole_cnts:
+        cv2.drawContours(reg_mask, hole_cnts, -1, 0, thickness=-1)
+    dist   = cv2.distanceTransform(reg_mask, cv2.DIST_L2, 5)
+    cy, cx = np.unravel_index(np.argmax(dist), dist.shape)
+    return (float(cx), float(cy)), float(dist[cy, cx])
+
+
 def _extract_holes(
     contours, hier, parent_idx: int, min_area: float, eps: float, outlines: List[Polyline], keep_outlines: bool
-) -> List[List[Point2D]]:
-    holes: List[List[Point2D]] = []
+) -> Tuple[List[List[Point2D]], List[np.ndarray]]:
+    holes:     List[List[Point2D]] = []
+    hole_cnts: List[np.ndarray]    = []
     child = hier[parent_idx][2]
     while child != -1:
         nxt_child = hier[child][0]
         area      = cv2.contourArea(contours[child])
         hole_pts  = _contour_to_points(contours[child], eps) if area >= min_area * 0.5 else []
-        child     = nxt_child
-        if len(hole_pts) < 4: continue
-        holes.append(hole_pts)
-        if keep_outlines: outlines.append(Polyline(points=hole_pts, is_closed=True))
-    return holes
+        if len(hole_pts) >= 4:
+            holes.append(hole_pts)
+            hole_cnts.append(contours[child])
+            if keep_outlines: outlines.append(Polyline(points=hole_pts, is_closed=True))
+        child = nxt_child
+    return holes, hole_cnts
 
 
 def _mask_to_layer(
-    mask: np.ndarray, rgb: Tuple[int, int, int], settings: PlotterSettings, keep_outlines: bool
-) -> ColourLayer | None:
+    mask: np.ndarray,
+    rgb: Tuple[int, int, int],
+    settings: PlotterSettings,
+    keep_outlines: bool,
+    start_rid: int = 1,
+) -> Tuple[Optional[ColourLayer], int]:
     contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
-    if not contours or hierarchy is None: return None
+    if not contours or hierarchy is None: return None, start_rid
 
     hier     = hierarchy[0]
     min_area = float(settings.raster_min_area_px)
     eps      = settings.raster_simplify_eps
     outlines: List[Polyline]     = []
     regions:  List[FilledRegion] = []
+    rid      = start_rid
 
     for idx in range(len(contours)):
         if hier[idx][3] != -1: continue
@@ -82,16 +99,26 @@ def _mask_to_layer(
 
         if keep_outlines:
             outlines.append(Polyline(points=ext_pts, is_closed=True))
-        holes = _extract_holes(contours, hier, idx, min_area, eps, outlines, keep_outlines)
-        regions.append(FilledRegion(exterior=ext_pts, holes=holes))
+        holes, hole_cnts = _extract_holes(contours, hier, idx, min_area, eps, outlines, keep_outlines)
+        center, radius   = _region_pole(mask.shape, contours[idx], hole_cnts)
+        regions.append(
+            FilledRegion(
+                exterior=ext_pts,
+                holes=holes,
+                region_id=rid,
+                center=center,
+                radius=radius,
+            )
+        )
+        rid += 1
 
-    if not regions: return None
+    if not regions: return None, rid
     r, g, b   = rgb
     hex_color = f"#{r:02X}{g:02X}{b:02X}"
     lum_01    = _rgb_luminance(rgb)
     from src.vision.colour_by_number import describe_hex_color
     label = describe_hex_color(hex_color)
-    return ColourLayer(
+    layer = ColourLayer(
         name=f"{label} ({hex_color})",
         hex_color=hex_color,
         enabled=True,
@@ -101,6 +128,7 @@ def _mask_to_layer(
         outlines=outlines,
         regions=regions,
     )
+    return layer, rid
 
 
 def extract_cel_color_layers(
@@ -140,6 +168,7 @@ def extract_cel_color_layers(
     not_wall       = cv2.bitwise_not(cv2.dilate(ink_mask, np.ones((3, 3), np.uint8), iterations=1)) if ink_mask is not None else None
 
     layers: List[ColourLayer] = []
+    next_rid = 1
     for cluster_idx in range(k):
         rgb_t = (int(centers_rgb[cluster_idx][0]), int(centers_rgb[cluster_idx][1]), int(centers_rgb[cluster_idx][2]))
         if settings.raster_ignore_white and _rgb_luminance(rgb_t) >= white_lim:
@@ -151,7 +180,7 @@ def extract_cel_color_layers(
         if not_wall is not None:
             mask = cv2.bitwise_and(mask, not_wall)
 
-        layer = _mask_to_layer(mask, rgb_t, settings, keep_outlines=keep_outlines)
+        layer, next_rid = _mask_to_layer(mask, rgb_t, settings, keep_outlines=keep_outlines, start_rid=next_rid)
         if layer is not None:
             layers.append(layer)
 

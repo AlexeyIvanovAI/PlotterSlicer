@@ -78,6 +78,8 @@ class PlotterSettings:
     pass_brightness_shadows: bool = False
     pass_color_regions:      bool = True
     pass_cbn_labels:         bool = False
+    auto_bw_mode:            bool = False
+    plot_region_numbers:     bool = False
 
     # Raster-to-vector tracing parameters (PNG / JPEG)
     vectorize_mode:           str   = VECTORIZE_LINE_AND_COLOR
@@ -135,11 +137,14 @@ class Polyline:
 
 @dataclass
 class FilledRegion:
-    """Closed 2D polygon with optional interior holes for hatching."""
+    """Closed 2D polygon with optional interior holes, stable ID, and pole center."""
 
-    exterior: List[Point2D]
-    holes:    List[List[Point2D]] = field(default_factory=list)
-    z_index:  int                 = 0
+    exterior:  List[Point2D]
+    holes:     List[List[Point2D]] = field(default_factory=list)
+    z_index:   int                 = 0
+    region_id: int                 = 0
+    center:    Optional[Point2D]   = None
+    radius:    float               = 0.0
 
 
 @dataclass

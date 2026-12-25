@@ -153,7 +153,7 @@ def trace_raster_image(
         if settings.pass_color_regions:
             color_layers.extend(extracted)
         done += 1
-        if settings.pass_cbn_labels and extracted:
+        if settings.pass_cbn_labels and settings.plot_region_numbers and extracted:
             pct = int(10 + done * step_span)
             _emit(progress_cb, pct, f"Tracing: CBN Labels ({pct}%)")
             label_layers.append(_build_cbn_label_layer(extracted, rgb.shape[:2]))

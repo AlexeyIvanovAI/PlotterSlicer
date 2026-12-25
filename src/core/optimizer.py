@@ -78,6 +78,10 @@ def transform_layers_to_bed(
             FilledRegion(
                 exterior=[map_pt(p) for p in reg.exterior],
                 holes=[[map_pt(p) for p in h] for h in reg.holes if len(h) >= 3],
+                z_index=reg.z_index,
+                region_id=reg.region_id,
+                center=map_pt(reg.center) if reg.center is not None else None,
+                radius=reg.radius * scale,
             )
             for reg in layer.regions
             if len(reg.exterior) >= 3

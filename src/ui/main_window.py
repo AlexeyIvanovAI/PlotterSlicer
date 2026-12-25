@@ -4,7 +4,7 @@
 from pathlib import Path
 from typing import List, Optional, Set
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QPoint, QTimer, Qt
 from PySide6.QtGui import QAction, QColor, QKeyEvent
 from PySide6.QtWidgets import (
     QColorDialog,
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QStackedWidget,
@@ -23,6 +24,12 @@ from PySide6.QtWidgets import (
 
 from src.core.gcode import generate_gcode
 from src.core.plate import BedObject, build_plate_job, effective_settings, init_object_placement
+from src.core.region_ops import (
+    add_custom_color_layer,
+    reassign_region,
+    split_layer_into_subcategories,
+    split_region_to_new_layer,
+)
 from src.core.settings import VECTORIZE_CBN, ColourLayer, PlotJob, PlotterSettings
 from src.core.time_estimator import estimate_gcode_time, format_duration
 from src.hardware.streamer import GCodeStreamer
@@ -149,6 +156,10 @@ class MainWindow(QMainWindow):
         self.settings_panel.object_transform_edited.connect(self._on_object_transform_edited)
         self.settings_panel.edit_image_requested.connect(self._open_image_editor)
         self.settings_panel.reset_image_requested.connect(self._reset_object_image)
+        self.settings_panel.auto_bw_toggled.connect(self._on_auto_bw_toggled)
+        self.settings_panel.plot_numbers_toggled.connect(self._on_plot_numbers_toggled)
+        self.settings_panel.add_custom_color_requested.connect(self._on_add_custom_color_layer)
+        self.settings_panel.layer_split_requested.connect(self._on_layer_split)
 
         self.calibration_panel = CalibrationPanel()
         self.calibration_panel.test_selected.connect(self._generate_calibration)
@@ -165,6 +176,7 @@ class MainWindow(QMainWindow):
         self.canvas = BedCanvas()
         self.canvas.object_selected.connect(self._select_object)
         self.canvas.region_clicked.connect(self._on_cbn_region_clicked)
+        self.canvas.region_context_menu.connect(self._on_region_context_menu)
         self.canvas.artwork_moved.connect(self._on_artwork_moved)
         self.canvas.artwork_scaled.connect(self._on_artwork_scaled)
         self.canvas.boundary_changed.connect(self._on_boundary_changed)
@@ -251,7 +263,7 @@ class MainWindow(QMainWindow):
         if not self.objects:
             self.slicer_job = None
             self.canvas.set_plate_objects({}, None, {})
-            self.canvas.set_cbn_hit_polys([])
+            self.canvas.set_region_hit_polys([])
             if not self._is_calibration_mode():
                 self.canvas.render_job(None, self.settings, fit=fit)
                 self._update_stats()
@@ -261,7 +273,7 @@ class MainWindow(QMainWindow):
         self.slicer_job       = job
         lock_map              = {o.object_id: o.locked for o in self.objects}
         self.canvas.set_plate_objects(obj_bounds, self.selected_obj_id, lock_map)
-        self.canvas.set_cbn_hit_polys(hits)
+        self.canvas.set_region_hit_polys(hits)
         if not self._is_calibration_mode():
             self.canvas.render_job(self.slicer_job, self.settings, fit=fit)
             self._update_stats()
@@ -537,6 +549,91 @@ class MainWindow(QMainWindow):
         obj.raw_layers.pop(src_row)
         self._refresh_object_sidebar()
         self._rebuild_plate(slice_mode=False, fit=False)
+
+    def _on_auto_bw_toggled(self, enabled: bool) -> None:
+        self.settings.auto_bw_mode = enabled
+        obj = self._selected_object()
+        if obj is not None:
+            obj.auto_bw = enabled
+        self._rebuild_plate(slice_mode=False, fit=False)
+
+    def _on_plot_numbers_toggled(self, enabled: bool) -> None:
+        self.settings.plot_region_numbers = enabled
+        obj = self._selected_object()
+        if obj is not None:
+            obj.plot_numbers = enabled
+        self._rebuild_plate(slice_mode=False, fit=False)
+
+    def _on_add_custom_color_layer(self) -> None:
+        obj = self._selected_object()
+        if obj is None: return
+        col = QColorDialog.getColor(QColor("#E63946"), self, "Add Custom Palette Colour")
+        if not col.isValid(): return
+        hx   = col.name().upper()
+        name, ok = QInputDialog.getText(self, "Custom Colour Name", "Layer name:", text=f"{describe_hex_color(hx)} ({hx})")
+        if not ok or not name.strip():
+            name = f"{describe_hex_color(hx)} ({hx})"
+        add_custom_color_layer(obj.raw_layers, hx, name.strip())
+        self._refresh_object_sidebar()
+        self._rebuild_plate(slice_mode=False, fit=False)
+
+    def _on_layer_split(self, row: int) -> None:
+        obj = self._selected_object()
+        if obj is None or not (0 <= row < len(obj.raw_layers)): return
+        opts = ["Top vs. Bottom (2 sub-layers)", "Left vs. Right (2 sub-layers)", "Top 3 Largest Regions"]
+        choice, ok = QInputDialog.getItem(self, "Split Colour Layer", "Split strategy:", opts, 0, False)
+        if not ok: return
+        mode  = "top_bottom" if choice.startswith("Top vs") else ("left_right" if choice.startswith("Left") else "top_n")
+        added = split_layer_into_subcategories(obj.raw_layers, row, mode=mode, top_n=3)
+        if added > 0:
+            self._refresh_object_sidebar()
+            self._rebuild_plate(slice_mode=False, fit=False)
+
+    def _assign_region_new_color(self, obj: BedObject, src_lyr_idx: int, region_id: int) -> None:
+        col = QColorDialog.getColor(QColor("#E63946"), self, "New Custom Colour for Region")
+        if not col.isValid(): return
+        hx = col.name().upper()
+        split_region_to_new_layer(obj.raw_layers, src_lyr_idx, region_id, new_hex=hx, new_name=f"{describe_hex_color(hx)} ({hx})")
+        self._refresh_object_sidebar()
+        self._rebuild_plate(slice_mode=False, fit=False)
+
+    def _on_region_context_menu(self, obj_id: int, lyr_idx: int, region_id: int, global_pos: QPoint) -> None:
+        obj = self._find_object(obj_id)
+        if obj is None or not (0 <= lyr_idx < len(obj.raw_layers)):
+            return
+        menu     = QMenu(self)
+        sub      = menu.addMenu(f"Assign Region #{region_id} to Colour...")
+        act_hide = sub.addAction("0 - Blank / Hide")
+        act_hide.triggered.connect(lambda: self._apply_region_reassign(obj, lyr_idx, region_id, -1))
+
+        color_num = 0
+        for idx, lyr in enumerate(obj.raw_layers):
+            if not lyr.regions and lyr.name.lower().startswith(("neural", "opencv", "shadow", "line art")):
+                continue
+            color_num += 1
+            act = sub.addAction(f"{color_num} - {lyr.name}")
+            act.triggered.connect(lambda _c, d=idx: self._apply_region_reassign(obj, lyr_idx, region_id, d))
+
+        sub.addSeparator()
+        act_new = sub.addAction("+ New Custom Colour...")
+        act_new.triggered.connect(lambda: self._assign_region_new_color(obj, lyr_idx, region_id))
+
+        act_split = menu.addAction("Split Out to New Sub-Category")
+        act_split.triggered.connect(lambda: self._apply_region_split(obj, lyr_idx, region_id))
+
+        act_del = menu.addAction("Hide / Delete This Region")
+        act_del.triggered.connect(lambda: self._apply_region_reassign(obj, lyr_idx, region_id, -1))
+        menu.exec(global_pos)
+
+    def _apply_region_reassign(self, obj: BedObject, src_idx: int, region_id: int, dst_idx: int) -> None:
+        if reassign_region(obj.raw_layers, src_idx, region_id, dst_idx):
+            self._refresh_object_sidebar()
+            self._rebuild_plate(slice_mode=False, fit=False)
+
+    def _apply_region_split(self, obj: BedObject, src_idx: int, region_id: int) -> None:
+        if split_region_to_new_layer(obj.raw_layers, src_idx, region_id) >= 0:
+            self._refresh_object_sidebar()
+            self._rebuild_plate(slice_mode=False, fit=False)
 
     def _on_cbn_region_clicked(self, obj_id: int, region_id: int) -> None:
         obj = self._find_object(obj_id)

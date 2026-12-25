@@ -84,6 +84,10 @@ class SettingsPanel(QWidget):
     object_transform_edited     = Signal(float, float, float)
     edit_image_requested        = Signal()
     reset_image_requested       = Signal()
+    auto_bw_toggled             = Signal(bool)
+    plot_numbers_toggled        = Signal(bool)
+    add_custom_color_requested  = Signal()
+    layer_split_requested       = Signal(int)
 
     def __init__(self, settings: PlotterSettings, parent=None):
         super().__init__(parent)
@@ -365,6 +369,16 @@ class SettingsPanel(QWidget):
         box  = QGroupBox("Colour Layers (Selected Object)")
         vbox = QVBoxLayout(box)
 
+        self.chk_auto_bw = QCheckBox("Auto Black & White (Single Pen)")
+        self.chk_auto_bw.setChecked(self._settings.auto_bw_mode)
+        self.chk_auto_bw.toggled.connect(self.auto_bw_toggled.emit)
+        vbox.addWidget(self.chk_auto_bw)
+
+        self.chk_plot_numbers = QCheckBox("Plot Numbers (Colouring Page)")
+        self.chk_plot_numbers.setChecked(self._settings.plot_region_numbers)
+        self.chk_plot_numbers.toggled.connect(self.plot_numbers_toggled.emit)
+        vbox.addWidget(self.chk_plot_numbers)
+
         self.layer_list = QListWidget()
         self.layer_list.setMaximumHeight(145)
         self.layer_list.itemChanged.connect(self._on_layer_item_changed)
@@ -384,6 +398,10 @@ class SettingsPanel(QWidget):
         row.addWidget(btn_shade)
         vbox.addLayout(row)
 
+        btn_add_col = QPushButton("+ Add Custom Colour")
+        btn_add_col.clicked.connect(self.add_custom_color_requested.emit)
+        vbox.addWidget(btn_add_col)
+
         # Compact Selected Layer Controls bar
         self.layer_ctrl_box = QGroupBox("Selected Layer Controls")
         ctrl_v              = QVBoxLayout(self.layer_ctrl_box)
@@ -392,8 +410,11 @@ class SettingsPanel(QWidget):
         self.btn_layer_swatch.clicked.connect(self._on_swatch_btn_clicked)
         self.btn_layer_merge  = QPushButton("Merge Into...")
         self.btn_layer_merge.clicked.connect(self._on_layer_merge_clicked)
+        self.btn_layer_split  = QPushButton("Split Layer...")
+        self.btn_layer_split.clicked.connect(self._on_layer_split_clicked)
         top_row.addWidget(self.btn_layer_swatch)
         top_row.addWidget(self.btn_layer_merge)
+        top_row.addWidget(self.btn_layer_split)
         ctrl_v.addLayout(top_row)
 
         cform = QFormLayout()
@@ -535,6 +556,12 @@ class SettingsPanel(QWidget):
             self.chk_lock_img.blockSignals(True)
             self.chk_lock_img.setChecked(obj.locked)
             self.chk_lock_img.blockSignals(False)
+            self.chk_auto_bw.blockSignals(True)
+            self.chk_auto_bw.setChecked(obj.auto_bw)
+            self.chk_auto_bw.blockSignals(False)
+            self.chk_plot_numbers.blockSignals(True)
+            self.chk_plot_numbers.setChecked(obj.plot_numbers)
+            self.chk_plot_numbers.blockSignals(False)
         self._updating_objs = False
 
     def populate_cbn_palette(self, palette) -> None:
@@ -575,12 +602,17 @@ class SettingsPanel(QWidget):
 
     def populate_layers(self, layers: List[ColourLayer], select_row: int = -1) -> None:
         self._updating_layers = True
-        prev_row = self.layer_list.currentRow()
+        prev_row  = self.layer_list.currentRow()
         self.layer_list.clear()
+        color_num = 0
         for idx, layer in enumerate(layers):
+            prefix = ""
+            if layer.regions:
+                color_num += 1
+                prefix = f"#{color_num} "
             count     = len(layer.outlines) + len(layer.regions)
             shade_tag = "shaded" if (layer.shading_enabled and layer.regions) else "outline"
-            item      = QListWidgetItem(_swatch_icon(layer.hex_color), f"{layer.name} [{shade_tag}] ({count})")
+            item      = QListWidgetItem(_swatch_icon(layer.hex_color), f"{prefix}{layer.name} [{shade_tag}] ({count})")
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
             item.setCheckState(Qt.Checked if layer.enabled else Qt.Unchecked)
             item.setData(Qt.UserRole, idx)
@@ -656,6 +688,11 @@ class SettingsPanel(QWidget):
         row = self.layer_list.currentRow()
         if row >= 0:
             self.layer_merge_requested.emit(row)
+
+    def _on_layer_split_clicked(self) -> None:
+        row = self.layer_list.currentRow()
+        if row >= 0:
+            self.layer_split_requested.emit(row)
 
     def _on_layer_ctrl_edited(self) -> None:
         if self._updating_layers: return
