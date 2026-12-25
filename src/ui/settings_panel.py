@@ -83,7 +83,10 @@ class SettingsPanel(QWidget):
     object_visibility_changed   = Signal(int, bool)
     object_transform_edited     = Signal(float, float, float)
     edit_image_requested        = Signal()
+    edit_vectors_requested      = Signal()
     reset_image_requested       = Signal()
+    save_bed_settings_requested = Signal()
+    save_pen_settings_requested = Signal()
     auto_bw_toggled             = Signal(bool)
     plot_numbers_toggled        = Signal(bool)
     add_custom_color_requested  = Signal()
@@ -170,6 +173,10 @@ class SettingsPanel(QWidget):
         self.chk_optimize.setChecked(self._settings.optimize_paths)
         self.chk_optimize.toggled.connect(self._on_changed)
         vbox.addWidget(self.chk_optimize)
+
+        btn_save_bed = QPushButton("Save Bed Settings")
+        btn_save_bed.clicked.connect(self._on_save_bed_clicked)
+        vbox.addWidget(btn_save_bed)
         return box
 
     def _build_motion_group(self) -> QGroupBox:
@@ -187,6 +194,10 @@ class SettingsPanel(QWidget):
         form.addRow("Draw Speed (F):", self.feed_draw)
         form.addRow("Travel Speed (F):", self.feed_travel)
         form.addRow("Z Speed (F):", self.feed_z)
+
+        btn_save_pen = QPushButton("Save Pen Settings")
+        btn_save_pen.clicked.connect(self._on_save_pen_clicked)
+        form.addRow(btn_save_pen)
         return box
 
     def _build_hatch_group(self) -> QGroupBox:
@@ -246,12 +257,16 @@ class SettingsPanel(QWidget):
 
         img_row = QHBoxLayout()
         self.btn_edit_img  = QPushButton("Edit Image...")
+        self.btn_edit_vec  = QPushButton("Edit Vectors...")
         self.btn_reset_img = QPushButton("Reset Image")
         self.btn_edit_img.setEnabled(False)
+        self.btn_edit_vec.setEnabled(False)
         self.btn_reset_img.setEnabled(False)
         self.btn_edit_img.clicked.connect(self.edit_image_requested.emit)
+        self.btn_edit_vec.clicked.connect(self.edit_vectors_requested.emit)
         self.btn_reset_img.clicked.connect(self.reset_image_requested.emit)
         img_row.addWidget(self.btn_edit_img)
+        img_row.addWidget(self.btn_edit_vec)
         img_row.addWidget(self.btn_reset_img)
         vbox.addLayout(img_row)
 
@@ -548,6 +563,7 @@ class SettingsPanel(QWidget):
     def set_object_transform_readout(self, obj: Optional[BedObject]) -> None:
         self._updating_objs = True
         self.btn_edit_img.setEnabled(obj is not None and obj.is_raster)
+        self.btn_edit_vec.setEnabled(obj is not None)
         self.btn_reset_img.setEnabled(obj is not None and obj.edited_rgb is not None)
         if obj is not None:
             self.obj_x_spin.setValue(obj.center_x_mm)
@@ -744,3 +760,11 @@ class SettingsPanel(QWidget):
     def _on_retrace(self) -> None:
         self.sync_to_settings()
         self.retrace_requested.emit()
+
+    def _on_save_bed_clicked(self) -> None:
+        self.sync_to_settings()
+        self.save_bed_settings_requested.emit()
+
+    def _on_save_pen_clicked(self) -> None:
+        self.sync_to_settings()
+        self.save_pen_settings_requested.emit()

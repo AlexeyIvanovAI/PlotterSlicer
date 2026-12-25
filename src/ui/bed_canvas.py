@@ -351,22 +351,17 @@ class BedCanvas(QGraphicsView):
         self._draw_bed_grid(bw, bh)
 
         bx, by, p_w, p_h = settings.boundary_rect()
-        self._scene.addRect(QRectF(bx, bh - (by + p_h), p_w, p_h), QPen(QColor("#4FA3D1"), 0.65, Qt.DashLine))
-        if self._prepare_mode and not settings.lock_boundary:
-            self._draw_corner_handles((bx, by, bx + p_w, by + p_h), bh, "#4FA3D1")
+        show_boundary    = self._prepare_mode or settings.enable_skirt
+        self._boundary_visible_in_scene = show_boundary
+        if show_boundary:
+            pen = QPen(QColor("#4FA3D1"), 0.65, Qt.DashLine) if self._prepare_mode else QPen(QColor("#E69F00"), 0.6, Qt.SolidLine)
+            self._scene.addRect(QRectF(bx, bh - (by + p_h), p_w, p_h), pen)
+            if self._prepare_mode and not settings.lock_boundary:
+                self._draw_corner_handles((bx, by, bx + p_w, by + p_h), bh, "#4FA3D1")
 
         if job is None:
             if fit: self.fit_bed(settings)
             return
-
-        if settings.enable_skirt and not self._prepare_mode and job.bed_bounds is not None:
-            min_x, min_y, max_x, max_y = job.bed_bounds
-            m   = settings.skirt_margin_mm
-            sx0 = max(0.0, min_x - m)
-            sy0 = max(0.0, min_y - m)
-            sx1 = min(bw, max_x + m)
-            sy1 = min(bh, max_y + m)
-            self._scene.addRect(QRectF(sx0, bh - sy1, sx1 - sx0, sy1 - sy0), QPen(QColor("#E69F00"), 0.5, Qt.DotLine))
 
         travel_pen = QPen(QColor(80, 175, 220, 120), 0.35, Qt.DashLine)
         prev_pt: Optional[QPointF] = None

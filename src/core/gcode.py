@@ -29,14 +29,10 @@ def _emit_skirt(
     lines: List[str],
     settings: PlotterSettings,
 ) -> None:
-    # Draw skirt at the configured centered printable area (default 25..175 mm).
-    cx, cy = settings.bed_center
-    half_w = settings.print_width_mm / 2.0
-    half_h = settings.print_height_mm / 2.0
-    x0 = max(0.0, cx - half_w)
-    y0 = max(0.0, cy - half_h)
-    x1 = min(settings.bed_width_mm, cx + half_w)
-    y1 = min(settings.bed_height_mm, cy + half_h)
+    # Draw skirt along the configured printable boundary box.
+    bx, by, bw, bh = settings.boundary_rect()
+    x0, y0         = bx, by
+    x1, y1         = bx + bw, by + bh
 
     skirt_poly = Polyline(
         points=[(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)],

@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.core.config_store import load_user_config, save_config_section
 from src.core.gcode import generate_gcode
 from src.core.plate import BedObject, build_plate_job, effective_settings, init_object_placement
 from src.core.region_ops import (
@@ -42,6 +43,7 @@ from src.ui.printer_panel import PrinterPanel
 from src.ui.settings_panel import SettingsPanel
 from src.ui.styles import DARK_STYLESHEET
 from src.ui.trace_worker import TraceWorker
+from src.ui.vector_editor import VectorEditorDialog
 from src.vision.colour_by_number import CbnPaletteEntry, describe_hex_color
 from src.vision.raster_tracer import _load_rgb_array
 from src.vision.svg_exporter import export_job_to_svg
@@ -60,6 +62,7 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(DARK_STYLESHEET)
 
         self.settings         = PlotterSettings()
+        load_user_config(self.settings)
         self.objects:         List[BedObject]         = []
         self.selected_obj_id: Optional[int]           = None
         self._next_obj_id:    int                     = 1
@@ -155,7 +158,10 @@ class MainWindow(QMainWindow):
         self.settings_panel.object_visibility_changed.connect(self._on_object_visibility)
         self.settings_panel.object_transform_edited.connect(self._on_object_transform_edited)
         self.settings_panel.edit_image_requested.connect(self._open_image_editor)
+        self.settings_panel.edit_vectors_requested.connect(self._open_vector_editor)
         self.settings_panel.reset_image_requested.connect(self._reset_object_image)
+        self.settings_panel.save_bed_settings_requested.connect(lambda: self._save_config_section("bed_scaling"))
+        self.settings_panel.save_pen_settings_requested.connect(lambda: self._save_config_section("pen_speeds"))
         self.settings_panel.auto_bw_toggled.connect(self._on_auto_bw_toggled)
         self.settings_panel.plot_numbers_toggled.connect(self._on_plot_numbers_toggled)
         self.settings_panel.add_custom_color_requested.connect(self._on_add_custom_color_layer)
@@ -414,6 +420,27 @@ class MainWindow(QMainWindow):
         obj.edited_rgb = None
         self._refresh_object_sidebar()
         self._start_trace_worker(obj, center_on_finish=False)
+
+    def _open_vector_editor(self) -> None:
+        obj = self._selected_object()
+        if obj is None:
+            return
+        ghost_rgb = None
+        if obj.is_raster:
+            ghost_rgb = obj.edited_rgb if obj.edited_rgb is not None else _load_rgb_array(obj.source_path)
+        dlg = VectorEditorDialog(obj.raw_layers, ghost_rgb=ghost_rgb, parent=self)
+        if dlg.exec() == VectorEditorDialog.Accepted:
+            obj.raw_layers = dlg.result_layers()
+            self._refresh_object_sidebar()
+            self._rebuild_plate(slice_mode=False, fit=False)
+            self.printer_panel.append_log(f"Updated vectors on {obj.name} ({len(obj.raw_layers)} layers).")
+
+    def _save_config_section(self, section: str) -> None:
+        self.settings_panel.sync_to_settings()
+        path = save_config_section(self.settings, section)
+        label = "Bed & Scaling" if section == "bed_scaling" else "Pen Height & Speeds"
+        self.printer_panel.append_log(f"Saved {label} defaults to {path.name}.")
+        self.statusBar().showMessage(f"Saved {label} defaults to {path.name}", 3500)
 
     def _on_trace_finished(self, obj_id: int, raw_layers: list, cbn_doc: object) -> None:
         obj = self._find_object(obj_id)
