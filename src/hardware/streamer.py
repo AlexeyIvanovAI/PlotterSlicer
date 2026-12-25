@@ -2,6 +2,7 @@
 """Threaded Marlin G-code streamer with ok-handshake, pause/resume, pen-swap, and E-stop."""
 
 import re
+import termios
 import threading
 import time
 from typing import List, Optional
@@ -173,6 +174,32 @@ class GCodeStreamer(QThread):
         cmd = self._rewrite_z_draw_if_adjusted(cmd)
         return self._send_and_wait_ok(cmd)
 
+    def _open_serial(self) -> serial.Serial:
+        """Open serial without asserting DTR/RTS or hardware/software flow control."""
+        ser          = serial.Serial()
+        ser.port     = self.port
+        ser.baudrate = self.baud_rate
+        ser.timeout  = 1.0
+        ser.xonxoff  = False
+        ser.rtscts   = False
+        ser.dsrdtr   = False
+        ser.dtr      = False
+        ser.rts      = False
+        ser.open()
+
+        # Clear HUPCL so closing the port does not reset the ATmega2560.
+        try:
+            fd       = ser.fileno()
+            attrs    = termios.tcgetattr(fd)
+            attrs[2] = attrs[2] & ~termios.HUPCL
+            termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        except (termios.error, OSError):
+            pass
+
+        ser.dtr = False
+        ser.rts = False
+        return ser
+
     def _close_serial(self) -> None:
         with self._lock:
             if not self._ser: return
@@ -189,8 +216,8 @@ class GCodeStreamer(QThread):
         self.log_message.emit(f"Connecting to {self.port} @ {self.baud_rate}...")
 
         try:
-            self._ser = serial.Serial(self.port, self.baud_rate, timeout=1.0)
-            time.sleep(2.0)  # wait for ATmega2560 reset on serial open
+            self._ser = self._open_serial()
+            time.sleep(0.5)
             self._ser.reset_input_buffer()
             self.log_message.emit("Connected. Starting plot...")
 
