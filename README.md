@@ -27,7 +27,7 @@ Requires **Python 3.10+** (tested on Python 3.12).
 
 ### 1. Clone and Install Dependencies
 ```bash
-git clone https://github.com/MelTheZealot/PlotterSlicer.git
+git clone https://github.com/AlexeyIvanovAI/PlotterSlicer.git
 cd PlotterSlicer
 python3 -m venv .venv
 ```
