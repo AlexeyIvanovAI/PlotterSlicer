@@ -14,3 +14,9 @@ build/
 .DS_Store
 models/*.onnx
 user_config.json
+.env
+.env.*
+.antigravity/
+.gemini/
+*.pem
+*.key
