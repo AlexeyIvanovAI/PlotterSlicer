@@ -121,6 +121,21 @@ class PlotterSettings:
     optimize_paths:      bool = True
     use_opengl_viewport: bool = True
 
+    # Modular G-code dialect & feature toggles
+    gcode_dialect:           str   = "marlin_z"
+    gcode_auto_home:         bool  = True
+    gcode_disable_steppers:  bool  = False
+    gcode_pen_change_pause:  bool  = True
+    gcode_dwell_enabled:     bool  = False
+    gcode_dwell_s:           float = 0.15
+    servo_pen_down_pwm:      int   = 255
+    servo_pen_up_pwm:        int   = 0
+    custom_start_gcode:      str   = "G21\nG90\nG28"
+    custom_end_gcode:        str   = "G0 X0 Y0"
+    custom_pen_up_gcode:     str   = "G1 Z{z_travel:.2f} F{feed_z}"
+    custom_pen_down_gcode:   str   = "G1 Z{z_draw:.2f} F{feed_z}"
+    custom_pen_pause_gcode:  str   = "M0 ; Change pen to {layer_name}"
+
     @property
     def bed_center(self) -> Point2D:
         return (self.bed_width_mm / 2.0, self.bed_height_mm / 2.0)
@@ -136,6 +151,100 @@ class PlotterSettings:
     def boundary_center(self) -> Point2D:
         bx, by, bw, bh = self.boundary_rect()
         return (bx + bw / 2.0, by + bh / 2.0)
+
+    @property
+    def machine_profile(self) -> "MachineProfile":
+        return MachineProfile(
+            bed_width_mm=self.bed_width_mm, bed_height_mm=self.bed_height_mm,
+            print_width_mm=self.print_width_mm, print_height_mm=self.print_height_mm,
+            gcode_dialect=self.gcode_dialect, gcode_auto_home=self.gcode_auto_home,
+            gcode_disable_steppers=self.gcode_disable_steppers,
+            gcode_pen_change_pause=self.gcode_pen_change_pause,
+            gcode_dwell_enabled=self.gcode_dwell_enabled, gcode_dwell_s=self.gcode_dwell_s,
+            enable_skirt=self.enable_skirt, optimize_paths=self.optimize_paths,
+        )
+
+    @property
+    def pen_settings(self) -> "PenSettings":
+        return PenSettings(
+            z_draw_mm=self.z_draw_mm, z_travel_mm=self.z_travel_mm, pen_tip_mm=self.pen_tip_mm,
+            feed_draw=self.feed_draw, feed_travel=self.feed_travel, feed_z=self.feed_z,
+            servo_pen_down_pwm=self.servo_pen_down_pwm, servo_pen_up_pwm=self.servo_pen_up_pwm,
+        )
+
+    @property
+    def shading_settings(self) -> "ShadingSettings":
+        return ShadingSettings(
+            hatch_enabled=self.hatch_enabled, shading_mode=self.shading_mode,
+            hatch_spacing_mm=self.hatch_spacing_mm, hatch_angle_deg=self.hatch_angle_deg,
+            shading_inset_mm=self.shading_inset_mm, shading_density_scale=self.shading_density_scale,
+            tonal_gamma=self.tonal_gamma, dark_fill_spacing_mm=self.dark_fill_spacing_mm,
+            vary_angle_by_region=self.vary_angle_by_region,
+        )
+
+    @property
+    def vectorizer_settings(self) -> "VectorizerSettings":
+        return VectorizerSettings(
+            pass_neural_ink=self.pass_neural_ink, pass_opencv_ink=self.pass_opencv_ink,
+            pass_brightness_shadows=self.pass_brightness_shadows,
+            pass_color_regions=self.pass_color_regions, pass_photo_engraving=self.pass_photo_engraving,
+            remove_background=self.remove_background, bright_line_suppression=self.bright_line_suppression,
+            auto_luminance_density=self.auto_luminance_density, force_solid_blacks=self.force_solid_blacks,
+        )
+
+
+@dataclass(frozen=True)
+class MachineProfile:
+    bed_width_mm:           float
+    bed_height_mm:          float
+    print_width_mm:         float
+    print_height_mm:        float
+    gcode_dialect:          str
+    gcode_auto_home:        bool
+    gcode_disable_steppers: bool
+    gcode_pen_change_pause: bool
+    gcode_dwell_enabled:    bool
+    gcode_dwell_s:          float
+    enable_skirt:           bool
+    optimize_paths:         bool
+
+
+@dataclass(frozen=True)
+class PenSettings:
+    z_draw_mm:          float
+    z_travel_mm:        float
+    pen_tip_mm:         float
+    feed_draw:          int
+    feed_travel:        int
+    feed_z:             int
+    servo_pen_down_pwm: int
+    servo_pen_up_pwm:   int
+
+
+@dataclass(frozen=True)
+class ShadingSettings:
+    hatch_enabled:         bool
+    shading_mode:          str
+    hatch_spacing_mm:      float
+    hatch_angle_deg:       float
+    shading_inset_mm:      float
+    shading_density_scale: float
+    tonal_gamma:           float
+    dark_fill_spacing_mm:  float
+    vary_angle_by_region:  bool
+
+
+@dataclass(frozen=True)
+class VectorizerSettings:
+    pass_neural_ink:         bool
+    pass_opencv_ink:         bool
+    pass_brightness_shadows: bool
+    pass_color_regions:      bool
+    pass_photo_engraving:    bool
+    remove_background:       bool
+    bright_line_suppression: float
+    auto_luminance_density:  bool
+    force_solid_blacks:      bool
 
 
 @dataclass

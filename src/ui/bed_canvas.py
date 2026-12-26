@@ -100,6 +100,15 @@ class BedCanvas(QGraphicsView):
             self.setViewport(QWidget())
             self._gl_enabled = False
 
+    def clear_cache(self) -> None:
+        """Drop cached QPixmap and scene references to prevent memory leaks."""
+        self._cached_pixmap = None
+        self._pixmap_key    = None
+        self._last_job      = None
+        self._region_hits   = []
+        self._cbn_hits      = []
+        self._scene.clear()
+
     def _restore_antialiasing(self) -> None:
         self.setRenderHint(QPainter.Antialiasing, True)
 

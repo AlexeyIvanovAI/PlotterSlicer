@@ -5,6 +5,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Tuple
 
+from src.core.history import HistoryStack
 from src.core.optimizer import (
     clip_layers_to_boundary,
     compute_bounds,
@@ -37,6 +38,7 @@ class BedObject:
     cbn_doc:            Optional[Any]        = None
     edited_rgb:         Optional[Any]        = None
     settings_overrides: Dict[str, Any]       = field(default_factory=dict)
+    history:            HistoryStack         = field(default_factory=HistoryStack)
 
 
 def effective_settings(obj: BedObject, global_settings: PlotterSettings) -> PlotterSettings:

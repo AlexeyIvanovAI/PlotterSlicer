@@ -36,6 +36,8 @@ from src.core.settings import (
     ColourLayer,
     PlotterSettings,
 )
+from src.slicer.gcode_dialects import DEFAULT_DIALECT_REGISTRY
+from src.slicer.patterns import DEFAULT_PATTERN_REGISTRY
 from src.ui.trace_worker import ProgressButton
 
 
@@ -192,8 +194,14 @@ class SettingsPanel(QWidget):
         return box
 
     def _build_motion_group(self) -> QGroupBox:
-        box  = QGroupBox("Pen Height & Speeds")
+        box  = QGroupBox("Pen Height, Speeds & Plotter Profile")
         form = QFormLayout(box)
+
+        self.dialect_combo = QComboBox()
+        for d in DEFAULT_DIALECT_REGISTRY.list_dialects():
+            self.dialect_combo.addItem(d.display_name, d.dialect_id)
+        self._select_combo_data(self.dialect_combo, self._settings.gcode_dialect)
+        self.dialect_combo.currentIndexChanged.connect(self._on_changed)
 
         self.z_draw      = self._dspin(-2.0, 20.0, 0.1, 2, self._settings.z_draw_mm)
         self.z_travel    = self._dspin(1.0, 50.0, 0.5, 2, self._settings.z_travel_mm)
@@ -202,12 +210,28 @@ class SettingsPanel(QWidget):
         self.feed_travel = self._ispin(100, 15000, self._settings.feed_travel, step=100)
         self.feed_z      = self._ispin(50, 3000, self._settings.feed_z, step=50)
 
+        self.chk_auto_home        = QCheckBox("Auto Home (G28 / $H)")
+        self.chk_disable_steppers = QCheckBox("Disable Steppers at End (M84)")
+        self.chk_pen_pause        = QCheckBox("Pen Change Pause (M0)")
+        self.chk_dwell            = QCheckBox("Dwell After Pen Drop")
+        self.chk_auto_home.setChecked(self._settings.gcode_auto_home)
+        self.chk_disable_steppers.setChecked(self._settings.gcode_disable_steppers)
+        self.chk_pen_pause.setChecked(self._settings.gcode_pen_change_pause)
+        self.chk_dwell.setChecked(self._settings.gcode_dwell_enabled)
+        for chk in (self.chk_auto_home, self.chk_disable_steppers, self.chk_pen_pause, self.chk_dwell):
+            chk.toggled.connect(self.sync_to_settings)
+
+        form.addRow("Plotter Profile:", self.dialect_combo)
         form.addRow("Z_DRAW (mm):", self.z_draw)
         form.addRow("Z_TRAVEL (mm):", self.z_travel)
         form.addRow("Pen Tip (mm):", self.pen_tip)
         form.addRow("Draw Speed (F):", self.feed_draw)
         form.addRow("Travel Speed (F):", self.feed_travel)
         form.addRow("Z Speed (F):", self.feed_z)
+        form.addRow(self.chk_auto_home)
+        form.addRow(self.chk_disable_steppers)
+        form.addRow(self.chk_pen_pause)
+        form.addRow(self.chk_dwell)
 
         btn_save_pen = QPushButton("Save Pen Settings")
         btn_save_pen.clicked.connect(self._on_save_pen_clicked)
@@ -223,10 +247,8 @@ class SettingsPanel(QWidget):
         self.chk_hatch.toggled.connect(self._on_changed)
 
         self.shading_combo = QComboBox()
-        self.shading_combo.addItem("Continuous Squiggle (Default)", SHADING_SQUIGGLE)
-        self.shading_combo.addItem("Serpentine Hatch (Fast)", SHADING_SERPENTINE)
-        self.shading_combo.addItem("Standard Hatch", SHADING_STANDARD)
-        self.shading_combo.addItem("Cross-Hatch", SHADING_CROSS)
+        for pat in DEFAULT_PATTERN_REGISTRY.list_patterns():
+            self.shading_combo.addItem(pat.display_name, pat.pattern_id)
         self._select_combo_data(self.shading_combo, self._settings.shading_mode)
         self.shading_combo.currentIndexChanged.connect(self._on_changed)
 
@@ -464,11 +486,8 @@ class SettingsPanel(QWidget):
         pat_row = QHBoxLayout()
         self.obj_pattern_combo = QComboBox()
         self.obj_pattern_combo.addItem("Auto (By Darkness)", "")
-        self.obj_pattern_combo.addItem("Continuous Squiggle", SHADING_SQUIGGLE)
-        self.obj_pattern_combo.addItem("Serpentine Hatch", SHADING_SERPENTINE)
-        self.obj_pattern_combo.addItem("Standard Hatch", SHADING_STANDARD)
-        self.obj_pattern_combo.addItem("Cross-Hatch", SHADING_CROSS)
-        self.obj_pattern_combo.addItem("Solid / Concentric", SHADING_SOLID)
+        for pat in DEFAULT_PATTERN_REGISTRY.list_patterns():
+            self.obj_pattern_combo.addItem(pat.display_name, pat.pattern_id)
         self.obj_pattern_combo.currentIndexChanged.connect(self._on_obj_pattern_changed)
 
         self.obj_angle_spin = self._dspin(0.0, 180.0, 15.0, 0, self._settings.hatch_angle_deg, emit=False)
@@ -525,11 +544,8 @@ class SettingsPanel(QWidget):
         cform = QFormLayout()
         self.layer_fill_combo = QComboBox()
         self.layer_fill_combo.addItem("Global Default", "")
-        self.layer_fill_combo.addItem("Continuous Squiggle", SHADING_SQUIGGLE)
-        self.layer_fill_combo.addItem("Serpentine Hatch", SHADING_SERPENTINE)
-        self.layer_fill_combo.addItem("Standard Hatch", SHADING_STANDARD)
-        self.layer_fill_combo.addItem("Cross-Hatch", SHADING_CROSS)
-        self.layer_fill_combo.addItem("Solid Fill", SHADING_SOLID)
+        for pat in DEFAULT_PATTERN_REGISTRY.list_patterns():
+            self.layer_fill_combo.addItem(pat.display_name, pat.pattern_id)
         self.layer_fill_combo.currentIndexChanged.connect(self._on_layer_ctrl_edited)
 
         self.layer_spacing_spin = self._dspin(0.0, 10.0, 0.1, 2, 0.0, emit=False)
@@ -603,6 +619,11 @@ class SettingsPanel(QWidget):
         s.enable_skirt             = self.chk_skirt.isChecked()
         s.optimize_paths           = self.chk_optimize.isChecked()
         s.use_opengl_viewport      = self.chk_opengl.isChecked()
+        s.gcode_dialect            = str(self.dialect_combo.currentData())
+        s.gcode_auto_home          = self.chk_auto_home.isChecked()
+        s.gcode_disable_steppers   = self.chk_disable_steppers.isChecked()
+        s.gcode_pen_change_pause   = self.chk_pen_pause.isChecked()
+        s.gcode_dwell_enabled      = self.chk_dwell.isChecked()
         s.z_draw_mm                = self.z_draw.value()
         s.z_travel_mm              = self.z_travel.value()
         s.pen_tip_mm               = self.pen_tip.value()

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import List, Optional, Set
 
 from PySide6.QtCore import QPoint, QTimer, Qt
-from PySide6.QtGui import QAction, QColor, QKeyEvent
+from PySide6.QtGui import QAction, QColor, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (
     QColorDialog,
     QFileDialog,
@@ -99,6 +99,18 @@ class MainWindow(QMainWindow):
         act_export_svg = QAction("Export Traced SVG", self)
         act_export_svg.triggered.connect(self.export_svg_dialog)
         tb.addAction(act_export_svg)
+
+        tb.addSeparator()
+
+        self.act_undo = QAction("Undo", self)
+        self.act_undo.setShortcut(QKeySequence.Undo)
+        self.act_undo.triggered.connect(self.undo_selected)
+        tb.addAction(self.act_undo)
+
+        self.act_redo = QAction("Redo", self)
+        self.act_redo.setShortcuts([QKeySequence.Redo, QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")])
+        self.act_redo.triggered.connect(self.redo_selected)
+        tb.addAction(self.act_redo)
 
         tb.addSeparator()
 
@@ -374,10 +386,32 @@ class MainWindow(QMainWindow):
         self.canvas.render_job(self.slicer_job, self.settings, fit=False)
         self._update_stats()
 
+    def undo_selected(self) -> None:
+        obj = self._selected_object()
+        if obj is None or not obj.history.undo(obj):
+            return
+        self._refresh_object_sidebar()
+        self._rebuild_plate(slice_mode=False, fit=False)
+        self.statusBar().showMessage(f"Undo ({obj.name})", 2000)
+
+    def redo_selected(self) -> None:
+        obj = self._selected_object()
+        if obj is None or not obj.history.redo(obj):
+            return
+        self._refresh_object_sidebar()
+        self._rebuild_plate(slice_mode=False, fit=False)
+        self.statusBar().showMessage(f"Redo ({obj.name})", 2000)
+
     def delete_selected_object(self) -> None:
         if self.selected_obj_id is None: return
+        removed = self._find_object(self.selected_obj_id)
+        if removed is not None:
+            removed.history.clear()
+            removed.edited_rgb = None
         self.objects = [o for o in self.objects if o.object_id != self.selected_obj_id]
         self.selected_obj_id = self.objects[-1].object_id if self.objects else None
+        if not self.objects:
+            self.canvas.clear_cache()
         self._refresh_object_sidebar()
         self._rebuild_plate(slice_mode=False, fit=False)
 
@@ -420,6 +454,7 @@ class MainWindow(QMainWindow):
         quick_colors = [lyr.hex_color for lyr in obj.raw_layers]
         dlg          = ImageEditorDialog(base_rgb, quick_colors=quick_colors, parent=self)
         if dlg.exec() == ImageEditorDialog.Accepted:
+            obj.history.push(obj)
             obj.edited_rgb = dlg.result_rgb()
             self._refresh_object_sidebar()
             self._start_trace_worker(obj, center_on_finish=False)
@@ -428,6 +463,7 @@ class MainWindow(QMainWindow):
         obj = self._selected_object()
         if obj is None or obj.edited_rgb is None:
             return
+        obj.history.push(obj)
         obj.edited_rgb = None
         self._refresh_object_sidebar()
         self._start_trace_worker(obj, center_on_finish=False)
@@ -443,6 +479,7 @@ class MainWindow(QMainWindow):
         if dlg.exec() == VectorEditorDialog.Accepted:
             edited = dlg.result_layers()
             if edited:
+                obj.history.push(obj)
                 obj.raw_layers = edited
                 self._refresh_object_sidebar()
                 self._rebuild_plate(slice_mode=False, fit=False)
@@ -613,6 +650,7 @@ class MainWindow(QMainWindow):
         from src.core.settings import SHADING_CROSS, SHADING_SERPENTINE
         obj = self._selected_object()
         if obj is None: return
+        obj.history.push(obj)
         for lyr in obj.raw_layers:
             if not lyr.regions: continue
             if pattern:
@@ -627,6 +665,7 @@ class MainWindow(QMainWindow):
     def _on_object_shading_angle(self, angle_deg: float) -> None:
         obj = self._selected_object()
         if obj is None: return
+        obj.history.push(obj)
         for lyr in obj.raw_layers:
             if lyr.regions:
                 lyr.angle_deg = float(angle_deg)
@@ -774,6 +813,7 @@ class MainWindow(QMainWindow):
         if obj is None or not obj.raw_layers: return
         order = self.settings_panel.get_layer_order_and_enabled()
         if not order: return
+        obj.history.push(obj)
         reordered: List[ColourLayer] = []
         for orig_idx, enabled, shading_enabled in order:
             if 0 <= orig_idx < len(obj.raw_layers):
