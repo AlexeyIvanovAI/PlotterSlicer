@@ -12,9 +12,11 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -24,7 +26,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.core.config_store import (
+    delete_tracing_preset,
+    is_builtin_preset,
+    load_tracing_presets,
+    save_tracing_preset,
+)
 from src.core.plate import BedObject
+from src.core.presets import apply_preset_dict, extract_preset_dict
 from src.core.settings import (
     CBN_MODE_COLOURING_PAGE,
     CBN_MODE_MULTI_PEN,
@@ -323,6 +332,25 @@ class SettingsPanel(QWidget):
         box  = QGroupBox("Raster Vectorizer (Selected Object)")
         vbox = QVBoxLayout(box)
 
+        self._tracing_presets = load_tracing_presets()
+        preset_row = QHBoxLayout()
+        self.preset_combo = QComboBox()
+        self._refresh_preset_combo()
+        self.btn_apply_preset = QPushButton("Apply")
+        self.btn_apply_preset.setMaximumWidth(52)
+        self.btn_apply_preset.clicked.connect(self._on_apply_preset_clicked)
+        self.btn_save_preset = QPushButton("Save...")
+        self.btn_save_preset.setMaximumWidth(56)
+        self.btn_save_preset.clicked.connect(self._on_save_preset_clicked)
+        self.btn_del_preset = QPushButton("Del")
+        self.btn_del_preset.setMaximumWidth(38)
+        self.btn_del_preset.clicked.connect(self._on_delete_preset_clicked)
+        preset_row.addWidget(self.preset_combo, stretch=1)
+        preset_row.addWidget(self.btn_apply_preset)
+        preset_row.addWidget(self.btn_save_preset)
+        preset_row.addWidget(self.btn_del_preset)
+        vbox.addLayout(preset_row)
+
         self.chk_remove_bg        = QCheckBox("Remove Background (Subject Only)")
         self.chk_pass_neural      = QCheckBox("Neural Ink (ONNX)")
         self.chk_pass_opencv      = QCheckBox("OpenCV Ink (Fine Details)")
@@ -353,10 +381,6 @@ class SettingsPanel(QWidget):
             self.chk_auto_lum_density, self.chk_force_blacks,
         ):
             vbox.addWidget(chk)
-
-        btn_photo_preset = QPushButton("Photo Portrait Preset")
-        btn_photo_preset.clicked.connect(self._apply_photo_portrait_preset)
-        vbox.addWidget(btn_photo_preset)
 
         form = QFormLayout()
         self.bg_cutoff       = self._dspin(0.05, 0.95, 0.05, 2, self._settings.bg_subject_cutoff, emit=False)
@@ -940,31 +964,119 @@ class SettingsPanel(QWidget):
                 self.bright_suppress.setValue(75)
         self.sync_to_settings()
 
-    def _apply_photo_portrait_preset(self) -> None:
-        widgets = (
-            self.chk_remove_bg, self.chk_pass_photo, self.chk_photo_detail,
-            self.chk_auto_lum_density, self.chk_force_blacks, self.bright_suppress,
-            self.chk_pass_neural, self.chk_pass_opencv, self.chk_pass_shadows,
-            self.chk_pass_color, self.chk_pass_cbn, self.chk_auto_bw,
+    def _refresh_preset_combo(self, select_name: str = "") -> None:
+        self.preset_combo.blockSignals(True)
+        self.preset_combo.clear()
+        for name in self._tracing_presets:
+            self.preset_combo.addItem(name, name)
+        if select_name:
+            idx = self.preset_combo.findData(select_name)
+            if idx >= 0:
+                self.preset_combo.setCurrentIndex(idx)
+        self.preset_combo.blockSignals(False)
+
+    def _preset_widgets(self) -> tuple:
+        return (
+            self.chk_remove_bg, self.chk_pass_neural, self.chk_pass_opencv,
+            self.chk_pass_shadows, self.chk_pass_color, self.chk_pass_cbn,
+            self.chk_pass_photo, self.chk_photo_detail, self.chk_auto_lum_density,
+            self.chk_force_blacks, self.chk_ignore_white, self.chk_auto_bw,
+            self.chk_plot_numbers, self.bg_cutoff, self.photo_levels,
+            self.black_cutoff, self.bright_suppress, self.line_sens,
+            self.line_tex_clean, self.potrace_turd, self.potrace_alpha,
+            self.raster_colors, self.chroma_weight, self.white_cutoff,
+            self.raster_smooth, self.raster_min_area, self.raster_eps,
+            self.density_slider, self.gamma_slider, self.dark_slider,
+            self.obj_pattern_combo, self.obj_angle_spin,
         )
+
+    def _push_preset_to_widgets(self, pattern: str, angle_deg: float) -> None:
+        s = self._settings
+        self.chk_remove_bg.setChecked(bool(s.remove_background))
+        self.chk_pass_neural.setChecked(bool(s.pass_neural_ink))
+        self.chk_pass_opencv.setChecked(bool(s.pass_opencv_ink))
+        self.chk_pass_shadows.setChecked(bool(s.pass_brightness_shadows))
+        self.chk_pass_color.setChecked(bool(s.pass_color_regions))
+        self.chk_pass_cbn.setChecked(bool(s.pass_cbn_labels))
+        self.chk_pass_photo.setChecked(bool(s.pass_photo_engraving))
+        self.chk_photo_detail.setChecked(bool(s.photo_detail_lines))
+        self.chk_auto_lum_density.setChecked(bool(s.auto_luminance_density))
+        self.chk_force_blacks.setChecked(bool(s.force_solid_blacks))
+        self.chk_ignore_white.setChecked(bool(s.raster_ignore_white))
+        self.chk_auto_bw.setChecked(bool(s.auto_bw_mode))
+        self.chk_plot_numbers.setChecked(bool(s.plot_region_numbers))
+        self.bg_cutoff.setValue(float(s.bg_subject_cutoff))
+        self.photo_levels.setValue(int(s.photo_levels))
+        self.black_cutoff.setValue(int(s.black_fill_cutoff))
+        self.bright_suppress.setValue(int(round(s.bright_line_suppression * 100)))
+        self.lbl_bright_sup.setText(f"Bright Suppress: {s.bright_line_suppression:.2f}")
+        self.line_sens.setValue(int(s.line_art_sensitivity))
+        self.line_tex_clean.setValue(int(s.line_art_texture_cleanup))
+        self.potrace_turd.setValue(int(s.potrace_turdsize))
+        self.potrace_alpha.setValue(float(s.potrace_alphamax))
+        self.raster_colors.setValue(int(s.raster_max_colors))
+        self.chroma_weight.setValue(float(s.colour_chroma_weight))
+        self.white_cutoff.setValue(int(s.raster_white_threshold))
+        self.raster_smooth.setValue(int(s.raster_smoothing))
+        self.raster_min_area.setValue(float(s.raster_min_area_px))
+        self.raster_eps.setValue(float(s.raster_simplify_eps))
+        self.density_slider.setValue(int(round(s.shading_density_scale * 100)))
+        self.lbl_density.setText(f"Density: {s.shading_density_scale:.2f}x")
+        self.gamma_slider.setValue(int(round(s.tonal_gamma * 100)))
+        self.lbl_gamma.setText(f"Gamma: {s.tonal_gamma:.2f}")
+        self.dark_slider.setValue(int(round(s.dark_fill_spacing_mm * 100)))
+        self.lbl_darkness.setText(f"Dark Fill: {s.dark_fill_spacing_mm:.2f}mm")
+        self._select_combo_data(self.obj_pattern_combo, pattern)
+        self.obj_angle_spin.setValue(float(angle_deg))
+
+    def apply_preset_by_name(self, name: str) -> bool:
+        preset = self._tracing_presets.get(name)
+        if preset is None:
+            return False
+        pattern, angle_deg = apply_preset_dict(self._settings, preset)
+        widgets = self._preset_widgets()
         for w in widgets:
             w.blockSignals(True)
         try:
-            self.chk_remove_bg.setChecked(True)
-            self.chk_pass_photo.setChecked(True)
-            self.chk_photo_detail.setChecked(True)
-            self.chk_auto_lum_density.setChecked(True)
-            self.chk_force_blacks.setChecked(True)
-            self.bright_suppress.setValue(75)
-            self.lbl_bright_sup.setText("Bright Suppress: 0.75")
-            self.chk_pass_neural.setChecked(False)
-            self.chk_pass_opencv.setChecked(False)
-            self.chk_pass_shadows.setChecked(False)
-            self.chk_pass_color.setChecked(False)
-            self.chk_pass_cbn.setChecked(False)
-            self.chk_auto_bw.setChecked(True)
+            self._push_preset_to_widgets(pattern, angle_deg)
         finally:
             for w in widgets:
                 w.blockSignals(False)
         self.sync_to_settings()
-        self.auto_bw_toggled.emit(True)
+        self.auto_bw_toggled.emit(bool(self._settings.auto_bw_mode))
+        self.object_shading_pattern_changed.emit(pattern)
+        self.object_shading_angle_changed.emit(angle_deg)
+        return True
+
+    def _on_apply_preset_clicked(self) -> None:
+        name = str(self.preset_combo.currentData() or "")
+        if name:
+            self.apply_preset_by_name(name)
+
+    def _on_save_preset_clicked(self) -> None:
+        cur  = str(self.preset_combo.currentData() or "")
+        name, ok = QInputDialog.getText(self, "Save Tracing Preset", "Preset name:", text=cur)
+        if not ok or not name.strip():
+            return
+        self.sync_to_settings()
+        recipe = extract_preset_dict(
+            self._settings,
+            object_pattern=str(self.obj_pattern_combo.currentData() or ""),
+            object_angle_deg=float(self.obj_angle_spin.value()),
+        )
+        self._tracing_presets = save_tracing_preset(name.strip(), recipe)
+        self._refresh_preset_combo(select_name=name.strip())
+
+    def _on_delete_preset_clicked(self) -> None:
+        name = str(self.preset_combo.currentData() or "")
+        if not name:
+            return
+        removed, presets = delete_tracing_preset(name)
+        if not removed and is_builtin_preset(name):
+            QMessageBox.information(self, "Built-In Preset", f"'{name}' is a built-in preset and cannot be deleted.")
+            return
+        self._tracing_presets = presets
+        self._refresh_preset_combo()
+
+    def _apply_photo_portrait_preset(self) -> None:
+        self.apply_preset_by_name("Photo Portrait")

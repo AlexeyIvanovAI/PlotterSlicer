@@ -47,7 +47,7 @@ from src.ui.trace_worker import TraceWorker
 from src.ui.vector_editor import VectorEditorDialog
 from src.vision.colour_by_number import CbnPaletteEntry, describe_hex_color
 from src.vision.raster_tracer import _load_rgb_array
-from src.vision.svg_exporter import export_job_to_svg
+from src.vision.svg_exporter import export_job_to_png, export_job_to_svg
 
 
 class MainWindow(QMainWindow):
@@ -99,6 +99,10 @@ class MainWindow(QMainWindow):
         act_export_svg = QAction("Export Traced SVG", self)
         act_export_svg.triggered.connect(self.export_svg_dialog)
         tb.addAction(act_export_svg)
+
+        act_export_png = QAction("Export Preview PNG", self)
+        act_export_png.triggered.connect(self.export_png_dialog)
+        tb.addAction(act_export_png)
 
         tb.addSeparator()
 
@@ -891,8 +895,21 @@ class MainWindow(QMainWindow):
         out_path, _  = QFileDialog.getSaveFileName(self, "Export Traced SVG", str(Path.home() / "Desktop" / default_name), "SVG (*.svg)")
         if not out_path: return
         self.settings_panel.sync_to_settings()
-        export_job_to_svg(job, self.settings, out_path)
+        export_job_to_svg(job, self.settings, out_path, include_white_bg=True)
         self.printer_panel.append_log(f"Exported SVG to {out_path}")
+
+    def export_png_dialog(self) -> None:
+        job = self._active_job()
+        if job is None:
+            QMessageBox.information(self, "Export Preview PNG", "Add an object first.")
+            return
+        default_name = "plate_preview.png"
+        out_path, _  = QFileDialog.getSaveFileName(self, "Export Preview PNG", str(Path.home() / "Desktop" / default_name), "PNG Image (*.png)")
+        if not out_path: return
+        self.settings_panel.sync_to_settings()
+        export_job_to_png(job, self.settings, out_path, size_px=2000, crop_to_artwork=True)
+        self.printer_panel.append_log(f"Exported Preview PNG to {out_path}")
+        self.statusBar().showMessage(f"Exported Preview PNG: {Path(out_path).name}", 3500)
 
     # ---- Streaming ----
 
