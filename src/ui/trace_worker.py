@@ -89,4 +89,6 @@ class TraceWorker(QThread):
             )
             self.finished_trace.emit(self._obj_id, layers, None)
         except Exception as exc:
+            import sys, traceback
+            traceback.print_exc(file=sys.stderr)
             self.failed.emit(self._obj_id, str(exc))

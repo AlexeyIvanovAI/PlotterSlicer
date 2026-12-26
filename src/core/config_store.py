@@ -20,8 +20,9 @@ SECTION_KEYS: Dict[str, Dict[str, str]] = {
         "lock_image":      "lock_image",
         "lock_boundary":   "lock_boundary",
         "auto_center":     "auto_center",
-        "draw_skirt":      "enable_skirt",
-        "optimize_paths":  "optimize_paths",
+        "draw_skirt":          "enable_skirt",
+        "optimize_paths":      "optimize_paths",
+        "use_opengl_viewport": "use_opengl_viewport",
     },
     "pen_speeds": {
         "z_draw_mm":      "z_draw_mm",

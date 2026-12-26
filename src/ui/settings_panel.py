@@ -181,6 +181,11 @@ class SettingsPanel(QWidget):
         self.chk_optimize.toggled.connect(self._on_changed)
         vbox.addWidget(self.chk_optimize)
 
+        self.chk_opengl = QCheckBox("Hardware GPU Viewport (OpenGL)")
+        self.chk_opengl.setChecked(self._settings.use_opengl_viewport)
+        self.chk_opengl.toggled.connect(self._on_changed)
+        vbox.addWidget(self.chk_opengl)
+
         btn_save_bed = QPushButton("Save Bed Settings")
         btn_save_bed.clicked.connect(self._on_save_bed_clicked)
         vbox.addWidget(btn_save_bed)
@@ -597,6 +602,7 @@ class SettingsPanel(QWidget):
         s.auto_center              = self.chk_auto_center.isChecked()
         s.enable_skirt             = self.chk_skirt.isChecked()
         s.optimize_paths           = self.chk_optimize.isChecked()
+        s.use_opengl_viewport      = self.chk_opengl.isChecked()
         s.z_draw_mm                = self.z_draw.value()
         s.z_travel_mm              = self.z_travel.value()
         s.pen_tip_mm               = self.pen_tip.value()
@@ -646,20 +652,24 @@ class SettingsPanel(QWidget):
 
     def populate_objects(self, objects: List[BedObject], selected_id: Optional[int]) -> None:
         self._updating_objs = True
-        self.objects_list.clear()
-        sel_row = -1
-        for row, obj in enumerate(objects):
-            lock_tag = " [Locked]" if obj.locked else ""
-            item     = QListWidgetItem(f"{obj.name}{lock_tag}")
-            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-            item.setCheckState(Qt.Checked if obj.visible else Qt.Unchecked)
-            item.setData(Qt.UserRole, obj.object_id)
-            self.objects_list.addItem(item)
-            if obj.object_id == selected_id:
-                sel_row = row
-        if sel_row >= 0:
-            self.objects_list.setCurrentRow(sel_row)
-        self._updating_objs = False
+        self.objects_list.blockSignals(True)
+        try:
+            self.objects_list.clear()
+            sel_row = -1
+            for row, obj in enumerate(objects):
+                lock_tag = " [Locked]" if obj.locked else ""
+                item     = QListWidgetItem(f"{obj.name}{lock_tag}")
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                item.setCheckState(Qt.Checked if obj.visible else Qt.Unchecked)
+                item.setData(Qt.UserRole, obj.object_id)
+                self.objects_list.addItem(item)
+                if obj.object_id == selected_id:
+                    sel_row = row
+            if sel_row >= 0:
+                self.objects_list.setCurrentRow(sel_row)
+        finally:
+            self.objects_list.blockSignals(False)
+            self._updating_objs = False
 
     def set_object_transform_readout(self, obj: Optional[BedObject]) -> None:
         self._updating_objs = True
@@ -667,34 +677,36 @@ class SettingsPanel(QWidget):
         self.btn_edit_vec.setEnabled(obj is not None)
         self.btn_reset_img.setEnabled(obj is not None and obj.edited_rgb is not None)
         if obj is not None:
+            for w in (self.obj_x_spin, self.obj_y_spin, self.obj_scale_spin, self.chk_lock_img, self.chk_auto_bw, self.chk_plot_numbers):
+                w.blockSignals(True)
             self.obj_x_spin.setValue(obj.center_x_mm)
             self.obj_y_spin.setValue(obj.center_y_mm)
             self.obj_scale_spin.setValue(obj.scale)
-            self.chk_lock_img.blockSignals(True)
             self.chk_lock_img.setChecked(obj.locked)
-            self.chk_lock_img.blockSignals(False)
-            self.chk_auto_bw.blockSignals(True)
             self.chk_auto_bw.setChecked(obj.auto_bw)
-            self.chk_auto_bw.blockSignals(False)
-            self.chk_plot_numbers.blockSignals(True)
             self.chk_plot_numbers.setChecked(obj.plot_numbers)
-            self.chk_plot_numbers.blockSignals(False)
+            for w in (self.obj_x_spin, self.obj_y_spin, self.obj_scale_spin, self.chk_lock_img, self.chk_auto_bw, self.chk_plot_numbers):
+                w.blockSignals(False)
         self._updating_objs = False
 
     def populate_cbn_palette(self, palette) -> None:
         self._updating_layers = True
-        self.cbn_palette_list.clear()
-        for entry in palette:
-            suffix = f" -> #{entry.merged_into}" if entry.merged_into else ""
-            item   = QListWidgetItem(_swatch_icon(entry.hex_color), f"{entry.index} - {entry.name} ({entry.hex_color}){suffix}")
-            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-            item.setCheckState(Qt.Checked if entry.enabled else Qt.Unchecked)
-            item.setData(Qt.UserRole, entry.index)
-            self.cbn_palette_list.addItem(item)
+        self.cbn_palette_list.blockSignals(True)
         self.cbn_count_spin.blockSignals(True)
-        self.cbn_count_spin.setValue(max(2, len(palette)))
-        self.cbn_count_spin.blockSignals(False)
-        self._updating_layers = False
+        try:
+            self.cbn_palette_list.clear()
+            for entry in palette:
+                suffix = f" -> #{entry.merged_into}" if entry.merged_into else ""
+                item   = QListWidgetItem(_swatch_icon(entry.hex_color), f"{entry.index} - {entry.name} ({entry.hex_color}){suffix}")
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                item.setCheckState(Qt.Checked if entry.enabled else Qt.Unchecked)
+                item.setData(Qt.UserRole, entry.index)
+                self.cbn_palette_list.addItem(item)
+            self.cbn_count_spin.setValue(max(2, len(palette)))
+        finally:
+            self.cbn_count_spin.blockSignals(False)
+            self.cbn_palette_list.blockSignals(False)
+            self._updating_layers = False
 
     def get_cbn_enabled_map(self) -> dict:
         out = {}
@@ -717,42 +729,55 @@ class SettingsPanel(QWidget):
         self.z_draw.blockSignals(False)
         self._settings.z_draw_mm = z_val
 
+    def _add_layer_list_item(self, idx: int, layer: ColourLayer, color_num: int) -> None:
+        prefix    = f"#{color_num} " if layer.regions else ""
+        count     = len(layer.outlines) + len(layer.regions)
+        shade_tag = "shaded" if (layer.shading_enabled and layer.regions) else "outline"
+        lum_tag   = layer.darkness_tag()
+        item      = QListWidgetItem(_swatch_icon(layer.hex_color), f"{prefix}{layer.name} [{lum_tag} | {shade_tag}] ({count})")
+        item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+        item.setCheckState(Qt.Checked if layer.enabled else Qt.Unchecked)
+        item.setData(Qt.UserRole, idx)
+        item.setData(Qt.UserRole + 1, layer.shading_enabled)
+        self.layer_list.addItem(item)
+
     def populate_layers(self, layers: List[ColourLayer], select_row: int = -1) -> None:
         self._updating_layers = True
-        prev_row  = self.layer_list.currentRow()
-        self.layer_list.clear()
-        color_num = 0
-        for idx, layer in enumerate(layers):
-            prefix = ""
-            if layer.regions:
-                color_num += 1
-                prefix = f"#{color_num} "
-            count     = len(layer.outlines) + len(layer.regions)
-            shade_tag = "shaded" if (layer.shading_enabled and layer.regions) else "outline"
-            lum_tag   = layer.darkness_tag()
-            item      = QListWidgetItem(_swatch_icon(layer.hex_color), f"{prefix}{layer.name} [{lum_tag} | {shade_tag}] ({count})")
-            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-            item.setCheckState(Qt.Checked if layer.enabled else Qt.Unchecked)
-            item.setData(Qt.UserRole, idx)
-            item.setData(Qt.UserRole + 1, layer.shading_enabled)
-            self.layer_list.addItem(item)
-        target = select_row if 0 <= select_row < len(layers) else (prev_row if 0 <= prev_row < len(layers) else (0 if layers else -1))
-        if target >= 0:
-            self.layer_list.setCurrentRow(target)
-        self._updating_layers = False
+        self.layer_list.blockSignals(True)
+        try:
+            prev_row  = self.layer_list.currentRow()
+            self.layer_list.clear()
+            color_num = 0
+            for idx, layer in enumerate(layers):
+                if layer.regions:
+                    color_num += 1
+                self._add_layer_list_item(idx, layer, color_num)
+            target = select_row if 0 <= select_row < len(layers) else (prev_row if 0 <= prev_row < len(layers) else (0 if layers else -1))
+            if target >= 0:
+                self.layer_list.setCurrentRow(target)
+        finally:
+            self.layer_list.blockSignals(False)
+            self._updating_layers = False
         self.load_selected_layer_controls(layers[target] if target >= 0 else None)
 
     def load_selected_layer_controls(self, layer: Optional[ColourLayer]) -> None:
         self._updating_layers = True
-        self.layer_ctrl_box.setEnabled(layer is not None)
-        if layer is not None:
-            self.btn_layer_swatch.setIcon(_swatch_icon(layer.hex_color))
-            self.btn_layer_swatch.setText(layer.hex_color)
-            self._select_combo_data(self.layer_fill_combo, layer.shading_mode or "")
-            self.layer_spacing_spin.setValue(layer.spacing_mm if layer.spacing_mm is not None else 0.0)
-            self.layer_angle_spin.setValue(layer.angle_deg if layer.angle_deg is not None else self._settings.hatch_angle_deg)
-            self.chk_layer_border.setChecked(layer.draw_outlines)
-        self._updating_layers = False
+        ctrls = (self.layer_fill_combo, self.layer_spacing_spin, self.layer_angle_spin, self.chk_layer_border)
+        for w in ctrls:
+            w.blockSignals(True)
+        try:
+            self.layer_ctrl_box.setEnabled(layer is not None)
+            if layer is not None:
+                self.btn_layer_swatch.setIcon(_swatch_icon(layer.hex_color))
+                self.btn_layer_swatch.setText(layer.hex_color)
+                self._select_combo_data(self.layer_fill_combo, layer.shading_mode or "")
+                self.layer_spacing_spin.setValue(layer.spacing_mm if layer.spacing_mm is not None else 0.0)
+                self.layer_angle_spin.setValue(layer.angle_deg if layer.angle_deg is not None else self._settings.hatch_angle_deg)
+                self.chk_layer_border.setChecked(layer.draw_outlines)
+        finally:
+            for w in ctrls:
+                w.blockSignals(False)
+            self._updating_layers = False
 
     def get_layer_order_and_enabled(self) -> List[tuple]:
         out = []

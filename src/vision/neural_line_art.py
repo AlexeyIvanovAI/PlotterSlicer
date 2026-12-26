@@ -39,15 +39,11 @@ def _get_session():
     global _SESSION
     if _SESSION is not None:
         return _SESSION
-    try:
-        import onnxruntime as ort
-    except ImportError:
-        return None
-
     path = ensure_model_downloaded()
     if path is None:
         return None
-    _SESSION = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    from src.vision.onnx_runtime import create_onnx_session
+    _SESSION = create_onnx_session(str(path))
     return _SESSION
 
 

@@ -117,8 +117,9 @@ class PlotterSettings:
     cbn_plot_mode:      str  = CBN_MODE_COLOURING_PAGE
     cbn_include_legend: bool = True
 
-    # Path optimization
-    optimize_paths: bool = True
+    # Path optimization & viewport
+    optimize_paths:      bool = True
+    use_opengl_viewport: bool = True
 
     @property
     def bed_center(self) -> Point2D:

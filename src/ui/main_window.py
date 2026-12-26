@@ -441,10 +441,12 @@ class MainWindow(QMainWindow):
             ghost_rgb = obj.edited_rgb if obj.edited_rgb is not None else _load_rgb_array(obj.source_path)
         dlg = VectorEditorDialog(obj.raw_layers, ghost_rgb=ghost_rgb, parent=self)
         if dlg.exec() == VectorEditorDialog.Accepted:
-            obj.raw_layers = dlg.result_layers()
-            self._refresh_object_sidebar()
-            self._rebuild_plate(slice_mode=False, fit=False)
-            self.printer_panel.append_log(f"Updated vectors on {obj.name} ({len(obj.raw_layers)} layers).")
+            edited = dlg.result_layers()
+            if edited:
+                obj.raw_layers = edited
+                self._refresh_object_sidebar()
+                self._rebuild_plate(slice_mode=False, fit=False)
+                self.printer_panel.append_log(f"Updated vectors on {obj.name} ({len(obj.raw_layers)} layers).")
 
     def _save_config_section(self, section: str) -> None:
         self.settings_panel.sync_to_settings()
@@ -456,6 +458,10 @@ class MainWindow(QMainWindow):
     def _on_trace_finished(self, obj_id: int, raw_layers: list, cbn_doc: object) -> None:
         obj = self._find_object(obj_id)
         if obj is None:
+            self.settings_panel.btn_retrace.reset_idle()
+            return
+        if not raw_layers and obj.raw_layers:
+            self.printer_panel.append_log(f"Warning: trace returned 0 layers for {obj.name}; keeping existing layers.")
             self.settings_panel.btn_retrace.reset_idle()
             return
         obj.raw_layers = raw_layers
@@ -470,6 +476,7 @@ class MainWindow(QMainWindow):
 
     def _on_trace_failed(self, _obj_id: int, err: str) -> None:
         self.settings_panel.btn_retrace.reset_idle()
+        self.printer_panel.append_log(f"Trace error (existing layers preserved): {err}")
         QMessageBox.critical(self, "Trace Error", f"Failed to trace file:\n{err}")
 
     def load_file(self, path: str) -> None:
@@ -766,6 +773,7 @@ class MainWindow(QMainWindow):
         obj = self._selected_object()
         if obj is None or not obj.raw_layers: return
         order = self.settings_panel.get_layer_order_and_enabled()
+        if not order: return
         reordered: List[ColourLayer] = []
         for orig_idx, enabled, shading_enabled in order:
             if 0 <= orig_idx < len(obj.raw_layers):
@@ -773,6 +781,8 @@ class MainWindow(QMainWindow):
                 lyr.enabled         = enabled
                 lyr.shading_enabled = shading_enabled
                 reordered.append(lyr)
+        if len(reordered) != len(obj.raw_layers):
+            return
         obj.raw_layers = reordered
         self._refresh_object_sidebar()
         self._rebuild_plate(slice_mode=False, fit=False)
