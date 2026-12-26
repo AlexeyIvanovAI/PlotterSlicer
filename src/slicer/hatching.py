@@ -241,6 +241,28 @@ def _region_to_inset_polygons(region: FilledRegion, inset_mm: float) -> List[Pol
     return _iter_polygons(poly)
 
 
+def _resolve_layer_spacing(
+    layer: ColourLayer, settings: PlotterSettings, mode: str
+) -> Tuple[bool, str, float]:
+    """Resolve (enabled, mode, spacing_mm) supporting physical coverage and density scaling."""
+    if settings.auto_luminance_density and (layer.spacing_mm is None or layer.spacing_mm <= 0.0):
+        from src.vision.luminance import compute_physical_spacing
+        ok, spacing_mm = compute_physical_spacing(layer.effective_luminance(), settings, mode)
+        if not ok:
+            return False, mode, spacing_mm
+    else:
+        if layer.spacing_mm is not None and layer.spacing_mm > 0.0:
+            base = float(layer.spacing_mm)
+        else:
+            base = float(settings.hatch_spacing_mm) * max(0.3, float(layer.spacing_scale))
+        density    = max(0.30, min(3.00, float(settings.shading_density_scale)))
+        spacing_mm = max(0.25, base / density)
+
+    if mode == SHADING_SOLID:
+        return True, SHADING_SERPENTINE, max(0.25, min(spacing_mm, 0.35))
+    return True, mode, max(0.25, spacing_mm)
+
+
 def generate_layer_hatches(
     layer: ColourLayer, settings: PlotterSettings, single_layer: bool = False
 ) -> List[Polyline]:
@@ -251,19 +273,11 @@ def generate_layer_hatches(
     if settings.cross_hatch and mode == SHADING_STANDARD:
         mode = SHADING_CROSS
 
-    inset_mm = max(0.0, float(settings.shading_inset_mm))
-    if layer.spacing_mm is not None and layer.spacing_mm > 0.0:
-        spacing_mm = float(layer.spacing_mm)
-    else:
-        spacing_mm = float(settings.hatch_spacing_mm) * max(0.3, float(layer.spacing_scale))
+    ok, mode, spacing_mm = _resolve_layer_spacing(layer, settings, mode)
+    if not ok:
+        return []
 
-    density_scale = max(0.5, min(1.5, float(settings.shading_density_scale)))
-    spacing_mm    = max(0.55, spacing_mm / density_scale)
-
-    if mode == SHADING_SOLID:
-        mode       = SHADING_SERPENTINE
-        spacing_mm = min(spacing_mm, 0.55)
-
+    inset_mm      = max(0.0, float(settings.shading_inset_mm))
     base_angle    = float(layer.angle_deg) if layer.angle_deg is not None else float(settings.hatch_angle_deg)
     angle_offsets = (0.0, 35.0, -35.0, 70.0)
     hatches: List[Polyline] = []

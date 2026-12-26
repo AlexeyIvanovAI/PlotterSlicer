@@ -26,6 +26,7 @@ SECTION_KEYS: Dict[str, Dict[str, str]] = {
     "pen_speeds": {
         "z_draw_mm":      "z_draw_mm",
         "z_travel_mm":    "z_travel_mm",
+        "pen_tip_mm":     "pen_tip_mm",
         "draw_speed_f":   "feed_draw",
         "travel_speed_f": "feed_travel",
         "z_speed_f":      "feed_z",

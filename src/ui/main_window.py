@@ -166,6 +166,8 @@ class MainWindow(QMainWindow):
         self.settings_panel.plot_numbers_toggled.connect(self._on_plot_numbers_toggled)
         self.settings_panel.add_custom_color_requested.connect(self._on_add_custom_color_layer)
         self.settings_panel.layer_split_requested.connect(self._on_layer_split)
+        self.settings_panel.object_shading_pattern_changed.connect(self._on_object_shading_pattern)
+        self.settings_panel.object_shading_angle_changed.connect(self._on_object_shading_angle)
 
         self.calibration_panel = CalibrationPanel()
         self.calibration_panel.test_selected.connect(self._generate_calibration)
@@ -589,6 +591,30 @@ class MainWindow(QMainWindow):
         obj = self._selected_object()
         if obj is not None:
             obj.plot_numbers = enabled
+        self._rebuild_plate(slice_mode=False, fit=False)
+
+    def _on_object_shading_pattern(self, pattern: str) -> None:
+        from src.core.settings import SHADING_CROSS, SHADING_SERPENTINE
+        obj = self._selected_object()
+        if obj is None: return
+        for lyr in obj.raw_layers:
+            if not lyr.regions: continue
+            if pattern:
+                lyr.shading_mode = pattern
+            elif self.settings.auto_luminance_density:
+                lyr.shading_mode = SHADING_CROSS if lyr.effective_luminance() < 0.22 else SHADING_SERPENTINE
+            else:
+                lyr.shading_mode = None
+        self._refresh_object_sidebar()
+        self._rebuild_plate(slice_mode=False, fit=False)
+
+    def _on_object_shading_angle(self, angle_deg: float) -> None:
+        obj = self._selected_object()
+        if obj is None: return
+        for lyr in obj.raw_layers:
+            if lyr.regions:
+                lyr.angle_deg = float(angle_deg)
+        self._refresh_object_sidebar()
         self._rebuild_plate(slice_mode=False, fit=False)
 
     def _on_add_custom_color_layer(self) -> None:

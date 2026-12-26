@@ -133,7 +133,7 @@ def _mask_to_layer(
         regions=regions,
     )
     if settings.auto_luminance_density:
-        apply_luminance_density(layer)
+        apply_luminance_density(layer, settings)
     return layer, rid
 
 

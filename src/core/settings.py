@@ -47,6 +47,7 @@ class PlotterSettings:
     # Pen Z heights and feedrates
     z_draw_mm:   float = 1.4
     z_travel_mm: float = 4.0
+    pen_tip_mm:  float = 0.40
     feed_draw:   int   = 2500
     feed_travel: int   = 5000
     feed_z:      int   = 300
@@ -67,6 +68,8 @@ class PlotterSettings:
     hatch_angle_deg:            float = 45.0
     shading_inset_mm:           float = 0.6
     shading_density_scale:      float = 1.0
+    tonal_gamma:                float = 1.15
+    dark_fill_spacing_mm:       float = 0.45
     vary_angle_by_region:       bool  = False
     squiggle_amp_mm:            float = 0.0
     squiggle_freq:              float = 0.0
@@ -84,6 +87,7 @@ class PlotterSettings:
     bg_subject_cutoff:       float = 0.45
     photo_levels:            int   = 4
     photo_detail_lines:      bool  = True
+    bright_line_suppression: float = 0.0
     auto_bw_mode:            bool  = False
     auto_luminance_density:  bool  = False
     force_solid_blacks:      bool  = False

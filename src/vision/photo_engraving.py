@@ -114,6 +114,9 @@ def _extract_xdog_detail_layer(
     thr  = max(0.015, 0.060 - sens * 0.0025)
     # Clamp off pure white fur/highlights (raw_work > 204 => lum > 0.80).
     mask = ((dog < -thr) & (raw_work < 204)).astype(np.uint8) * 255
+    if settings.bright_line_suppression > 0.0:
+        from src.vision.luminance import suppress_bright_lines
+        mask = suppress_bright_lines(mask, raw_work, settings.bright_line_suppression)
 
     k2   = np.ones((2, 2), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k2)
@@ -215,7 +218,7 @@ def extract_photo_engraving_layers(
             regions=regions,
         )
         if settings.auto_luminance_density:
-            apply_luminance_density(lyr)
+            apply_luminance_density(lyr, settings)
         layers.append(lyr)
 
     if settings.photo_detail_lines:

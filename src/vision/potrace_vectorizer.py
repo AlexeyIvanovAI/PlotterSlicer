@@ -85,6 +85,10 @@ def _build_bw_bitmap(rgb: np.ndarray, settings: PlotterSettings) -> tuple[np.nda
             raw_gray = cv2.resize(raw_gray, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC)
         raw_ink[raw_gray > 204] = 0
 
+    if settings.bright_line_suppression > 0.0:
+        from src.vision.luminance import suppress_bright_lines
+        raw_ink = suppress_bright_lines(raw_ink, rgb, settings.bright_line_suppression)
+
     # Kill 1-2px dirt dots before Potrace runs.
     k2      = np.ones((2, 2), np.uint8)
     cleaned = cv2.morphologyEx(raw_ink, cv2.MORPH_OPEN, k2)

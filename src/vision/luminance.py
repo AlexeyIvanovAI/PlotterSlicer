@@ -1,5 +1,5 @@
 # @author Alexey Ivanov
-"""True pixel luminance measurement, density mapping, and Force Solid Blacks extraction."""
+"""True pixel luminance measurement, physical greyscale spacing, bright-line suppression, and Deep Blacks."""
 
 from typing import List, Optional, Tuple
 
@@ -24,28 +24,75 @@ def measure_mask_luminance(raw_gray: np.ndarray, mask: np.ndarray) -> float:
     return max(0.0, min(1.0, float(sel.mean()) / 255.0))
 
 
-def apply_luminance_density(layer: ColourLayer) -> None:
-    """Map layer mean_luminance to airy, readable pen-plotter spacing and disable white fills."""
-    lum = layer.effective_luminance()
-    if lum >= 0.82:
+def suppress_bright_lines(
+    edge_mask: np.ndarray,
+    rgb_or_gray: np.ndarray,
+    strength: float,
+) -> np.ndarray:
+    """Drop weak edge pixels inside bright areas using a smooth local luminance map."""
+    s = max(0.0, min(1.0, float(strength)))
+    if s <= 0.0 or int(edge_mask.sum()) == 0:
+        return edge_mask
+
+    gray = cv2.cvtColor(rgb_or_gray, cv2.COLOR_RGB2GRAY) if rgb_or_gray.ndim == 3 else rgb_or_gray
+    eh, ew = edge_mask.shape[:2]
+    if gray.shape[:2] != (eh, ew):
+        gray = cv2.resize(gray, (ew, eh), interpolation=cv2.INTER_CUBIC)
+
+    # Smooth local luminance measures regional lightness rather than single-pixel noise.
+    local_lum = cv2.GaussianBlur(gray.astype(np.float32), (0, 0), 5.0)
+    gx        = cv2.Scharr(gray, cv2.CV_32F, 1, 0)
+    gy        = cv2.Scharr(gray, cv2.CV_32F, 0, 1)
+    grad      = cv2.magnitude(gx, gy)
+
+    out          = edge_mask.copy()
+    bright_zone  = local_lum > 175.0
+    very_bright  = local_lum > 215.0
+    weak_bright  = bright_zone & (grad < (110.0 + 190.0 * s))
+    weak_white   = very_bright & (grad < (240.0 + 160.0 * s))
+    out[weak_bright | weak_white] = 0
+    return out
+
+
+def compute_physical_spacing(
+    mean_lum: float, settings: PlotterSettings, mode: str
+) -> Tuple[bool, float]:
+    """Compute continuous physical ink-coverage spacing from mean_luminance and pen_tip_mm."""
+    lum        = max(0.0, min(1.0, float(mean_lum)))
+    white_norm = min(0.85, max(0.60, float(settings.raster_white_threshold) / 255.0))
+    if lum >= white_norm:
+        return False, 4.5
+
+    gamma    = max(0.60, min(2.00, float(settings.tonal_gamma)))
+    pen_tip  = max(0.15, min(1.20, float(settings.pen_tip_mm)))
+    density  = max(0.30, min(3.00, float(settings.shading_density_scale)))
+    darkness = max(0.0, min(0.95, (1.0 - lum) ** gamma))
+
+    target = (pen_tip / max(darkness, 0.08)) / density
+    target = max(0.25, min(4.50, target))
+
+    if lum < 0.35:
+        dark_cap = max(0.25, min(1.50, float(settings.dark_fill_spacing_mm)))
+        target   = max(0.25, min(target, dark_cap / density))
+
+    if mode == SHADING_CROSS and darkness > 0.70:
+        target = max(0.25, target * 1.85)
+
+    return True, target
+
+
+def apply_luminance_density(layer: ColourLayer, settings: Optional[PlotterSettings] = None) -> None:
+    """Configure layer shading mode for Auto Luminance Density; spacing is computed live on Slice."""
+    lum        = layer.effective_luminance()
+    white_norm = min(0.85, max(0.60, float(settings.raster_white_threshold) / 255.0)) if settings is not None else 0.85
+    if lum >= white_norm:
         layer.shading_enabled = False
         return
 
     layer.shading_enabled = True
-    if lum < 0.22:
-        layer.shading_mode = SHADING_CROSS
-        layer.spacing_mm   = 1.15
-        return
-    if lum < 0.45:
-        layer.shading_mode = SHADING_SERPENTINE
-        layer.spacing_mm   = 1.45
-        return
-    if lum < 0.70:
-        layer.shading_mode = SHADING_SERPENTINE
-        layer.spacing_mm   = 2.20
-        return
-    layer.shading_mode = SHADING_SERPENTINE
-    layer.spacing_mm   = 3.20
+    layer.shading_mode    = SHADING_CROSS if lum < 0.22 else SHADING_SERPENTINE
+    # Leave spacing_mm=None so pen_tip_mm, tonal_gamma, density, and dark_fill_spacing apply live.
+    layer.spacing_mm      = None
 
 
 def _smooth_contour_pts(cnt: np.ndarray, eps: float) -> List[Point2D]:
@@ -121,7 +168,7 @@ def extract_deep_blacks_layer_and_mask(
         enabled=True,
         shading_enabled=True,
         shading_mode=SHADING_CROSS,
-        spacing_mm=1.15,
+        spacing_mm=None if settings.auto_luminance_density else float(settings.dark_fill_spacing_mm),
         angle_deg=45.0,
         draw_outlines=False,
         mean_luminance=measure_mask_luminance(raw_gray, mask),

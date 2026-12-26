@@ -3,7 +3,7 @@
 
 from typing import List, Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -90,14 +90,20 @@ class SettingsPanel(QWidget):
     save_pen_settings_requested = Signal()
     auto_bw_toggled             = Signal(bool)
     plot_numbers_toggled        = Signal(bool)
-    add_custom_color_requested  = Signal()
-    layer_split_requested       = Signal(int)
+    add_custom_color_requested     = Signal()
+    layer_split_requested          = Signal(int)
+    object_shading_pattern_changed = Signal(str)
+    object_shading_angle_changed   = Signal(float)
 
     def __init__(self, settings: PlotterSettings, parent=None):
         super().__init__(parent)
         self._settings        = settings
         self._updating_layers = False
         self._updating_objs   = False
+        self._debounce_timer  = QTimer(self)
+        self._debounce_timer.setSingleShot(True)
+        self._debounce_timer.setInterval(150)
+        self._debounce_timer.timeout.connect(self._on_changed)
         self.setMinimumWidth(300)
         self.setMaximumWidth(360)
 
@@ -186,12 +192,14 @@ class SettingsPanel(QWidget):
 
         self.z_draw      = self._dspin(-2.0, 20.0, 0.1, 2, self._settings.z_draw_mm)
         self.z_travel    = self._dspin(1.0, 50.0, 0.5, 2, self._settings.z_travel_mm)
+        self.pen_tip     = self._dspin(0.15, 1.20, 0.05, 2, self._settings.pen_tip_mm)
         self.feed_draw   = self._ispin(100, 12000, self._settings.feed_draw, step=100)
         self.feed_travel = self._ispin(100, 15000, self._settings.feed_travel, step=100)
         self.feed_z      = self._ispin(50, 3000, self._settings.feed_z, step=50)
 
         form.addRow("Z_DRAW (mm):", self.z_draw)
         form.addRow("Z_TRAVEL (mm):", self.z_travel)
+        form.addRow("Pen Tip (mm):", self.pen_tip)
         form.addRow("Draw Speed (F):", self.feed_draw)
         form.addRow("Travel Speed (F):", self.feed_travel)
         form.addRow("Z Speed (F):", self.feed_z)
@@ -327,6 +335,9 @@ class SettingsPanel(QWidget):
         self.bg_cutoff       = self._dspin(0.05, 0.95, 0.05, 2, self._settings.bg_subject_cutoff, emit=False)
         self.photo_levels    = self._ispin(2, 6, self._settings.photo_levels, emit=False)
         self.black_cutoff    = self._slider(15, 110, self._settings.black_fill_cutoff)
+        self.bright_suppress = self._slider(0, 100, int(round(self._settings.bright_line_suppression * 100)))
+        self.lbl_bright_sup  = QLabel(f"Bright Suppress: {self._settings.bright_line_suppression:.2f}")
+        self.bright_suppress.valueChanged.connect(lambda v: self.lbl_bright_sup.setText(f"Bright Suppress: {v / 100.0:.2f}"))
         self.line_sens       = self._slider(1, 15, self._settings.line_art_sensitivity)
         self.line_tex_clean  = self._slider(0, 10, self._settings.line_art_texture_cleanup)
         self.potrace_turd    = self._ispin(0, 250, self._settings.potrace_turdsize, step=5, emit=False)
@@ -347,6 +358,7 @@ class SettingsPanel(QWidget):
         form.addRow("Subject Cutoff:", self.bg_cutoff)
         form.addRow("Photo Levels:", self.photo_levels)
         form.addRow("Deep Black Cutoff:", self.black_cutoff)
+        form.addRow(self.lbl_bright_sup, self.bright_suppress)
         form.addRow("Threshold / Sens:", self.line_sens)
         form.addRow("Texture Cleanup:", self.line_tex_clean)
         form.addRow("Speckle (turdsize):", self.potrace_turd)
@@ -418,12 +430,49 @@ class SettingsPanel(QWidget):
         vbox.addWidget(self.chk_auto_bw)
 
         dens_row = QHBoxLayout()
-        self.lbl_density    = QLabel(f"Shading Density: {self._settings.shading_density_scale:.2f}x")
-        self.density_slider = self._slider(50, 150, int(round(self._settings.shading_density_scale * 100)))
-        self.density_slider.valueChanged.connect(self._on_density_slider_changed)
+        self.lbl_density    = QLabel(f"Density: {self._settings.shading_density_scale:.2f}x")
+        self.density_slider = self._slider(30, 300, int(round(self._settings.shading_density_scale * 100)))
+        self.density_slider.valueChanged.connect(lambda v: self.lbl_density.setText(f"Density: {v / 100.0:.2f}x"))
+        self.density_slider.sliderReleased.connect(self._on_slider_committed)
         dens_row.addWidget(self.lbl_density)
         dens_row.addWidget(self.density_slider)
         vbox.addLayout(dens_row)
+
+        gamma_row = QHBoxLayout()
+        self.lbl_gamma    = QLabel(f"Gamma: {self._settings.tonal_gamma:.2f}")
+        self.gamma_slider = self._slider(60, 200, int(round(self._settings.tonal_gamma * 100)))
+        self.gamma_slider.valueChanged.connect(lambda v: self.lbl_gamma.setText(f"Gamma: {v / 100.0:.2f}"))
+        self.gamma_slider.sliderReleased.connect(self._on_slider_committed)
+        gamma_row.addWidget(self.lbl_gamma)
+        gamma_row.addWidget(self.gamma_slider)
+        vbox.addLayout(gamma_row)
+
+        dark_row = QHBoxLayout()
+        self.lbl_darkness = QLabel(f"Dark Fill: {self._settings.dark_fill_spacing_mm:.2f}mm")
+        self.dark_slider  = self._slider(25, 150, int(round(self._settings.dark_fill_spacing_mm * 100)))
+        self.dark_slider.valueChanged.connect(lambda v: self.lbl_darkness.setText(f"Dark Fill: {v / 100.0:.2f}mm"))
+        self.dark_slider.sliderReleased.connect(self._on_slider_committed)
+        dark_row.addWidget(self.lbl_darkness)
+        dark_row.addWidget(self.dark_slider)
+        vbox.addLayout(dark_row)
+
+        pat_row = QHBoxLayout()
+        self.obj_pattern_combo = QComboBox()
+        self.obj_pattern_combo.addItem("Auto (By Darkness)", "")
+        self.obj_pattern_combo.addItem("Continuous Squiggle", SHADING_SQUIGGLE)
+        self.obj_pattern_combo.addItem("Serpentine Hatch", SHADING_SERPENTINE)
+        self.obj_pattern_combo.addItem("Standard Hatch", SHADING_STANDARD)
+        self.obj_pattern_combo.addItem("Cross-Hatch", SHADING_CROSS)
+        self.obj_pattern_combo.addItem("Solid / Concentric", SHADING_SOLID)
+        self.obj_pattern_combo.currentIndexChanged.connect(self._on_obj_pattern_changed)
+
+        self.obj_angle_spin = self._dspin(0.0, 180.0, 15.0, 0, self._settings.hatch_angle_deg, emit=False)
+        self.obj_angle_spin.setSuffix(" deg")
+        self.obj_angle_spin.setMaximumWidth(78)
+        self.obj_angle_spin.valueChanged.connect(self._on_obj_angle_changed)
+        pat_row.addWidget(self.obj_pattern_combo, stretch=1)
+        pat_row.addWidget(self.obj_angle_spin)
+        vbox.addLayout(pat_row)
 
         self.chk_plot_numbers = QCheckBox("Plot Numbers (Colouring Page)")
         self.chk_plot_numbers.setChecked(self._settings.plot_region_numbers)
@@ -507,6 +556,7 @@ class SettingsPanel(QWidget):
 
     def _slider(self, mn: int, mx: int, val: int) -> QSlider:
         sl = QSlider(Qt.Horizontal)
+        sl.setTracking(True)
         sl.setRange(mn, mx)
         sl.setValue(val)
         return sl
@@ -515,21 +565,23 @@ class SettingsPanel(QWidget):
         self, mn: float, mx: float, step: float, dec: int, val: float, emit: bool = True
     ) -> QDoubleSpinBox:
         sb = QDoubleSpinBox()
+        sb.setKeyboardTracking(False)
         sb.setRange(mn, mx)
         sb.setSingleStep(step)
         sb.setDecimals(dec)
         sb.setValue(val)
-        if emit: sb.valueChanged.connect(self._on_changed)
+        if emit: sb.valueChanged.connect(self._schedule_changed)
         return sb
 
     def _ispin(
         self, mn: int, mx: int, val: int, step: int = 1, emit: bool = True
     ) -> QSpinBox:
         sb = QSpinBox()
+        sb.setKeyboardTracking(False)
         sb.setRange(mn, mx)
         sb.setSingleStep(step)
         sb.setValue(val)
-        if emit: sb.valueChanged.connect(self._on_changed)
+        if emit: sb.valueChanged.connect(self._schedule_changed)
         return sb
 
     # ---- Sync & Population ----
@@ -547,6 +599,7 @@ class SettingsPanel(QWidget):
         s.optimize_paths           = self.chk_optimize.isChecked()
         s.z_draw_mm                = self.z_draw.value()
         s.z_travel_mm              = self.z_travel.value()
+        s.pen_tip_mm               = self.pen_tip.value()
         s.feed_draw                = self.feed_draw.value()
         s.feed_travel              = self.feed_travel.value()
         s.feed_z                   = self.feed_z.value()
@@ -556,6 +609,8 @@ class SettingsPanel(QWidget):
         s.hatch_angle_deg          = self.hatch_angle.value()
         s.shading_inset_mm         = self.shading_inset.value()
         s.shading_density_scale    = self.density_slider.value() / 100.0
+        s.tonal_gamma              = self.gamma_slider.value() / 100.0
+        s.dark_fill_spacing_mm     = self.dark_slider.value() / 100.0
         s.vary_angle_by_region     = self.chk_vary_angle.isChecked()
         s.cross_hatch              = s.shading_mode == SHADING_CROSS
         s.pass_neural_ink          = self.chk_pass_neural.isChecked()
@@ -568,6 +623,7 @@ class SettingsPanel(QWidget):
         s.bg_subject_cutoff        = self.bg_cutoff.value()
         s.photo_levels             = self.photo_levels.value()
         s.photo_detail_lines       = self.chk_photo_detail.isChecked()
+        s.bright_line_suppression  = self.bright_suppress.value() / 100.0
         s.auto_luminance_density   = self.chk_auto_lum_density.isChecked()
         s.force_solid_blacks       = self.chk_force_blacks.isChecked()
         s.black_fill_cutoff        = self.black_cutoff.value()
@@ -815,16 +871,27 @@ class SettingsPanel(QWidget):
         self.sync_to_settings()
         self.save_pen_settings_requested.emit()
 
-    def _on_density_slider_changed(self, value: int) -> None:
-        scale = value / 100.0
-        self.lbl_density.setText(f"Shading Density: {scale:.2f}x")
+    def _schedule_changed(self) -> None:
+        self._debounce_timer.start()
+
+    def _on_slider_committed(self) -> None:
         self.sync_to_settings()
         self.settings_changed.emit()
+
+    def _on_obj_pattern_changed(self) -> None:
+        if self._updating_layers: return
+        self.object_shading_pattern_changed.emit(str(self.obj_pattern_combo.currentData()))
+
+    def _on_obj_angle_changed(self, angle_deg: float) -> None:
+        if self._updating_layers: return
+        self.object_shading_angle_changed.emit(float(angle_deg))
 
     def _on_photo_or_bw_toggled(self, checked: bool) -> None:
         if checked:
             self.chk_auto_lum_density.setChecked(True)
             self.chk_force_blacks.setChecked(True)
+            if self.chk_pass_photo.isChecked() and self.bright_suppress.value() == 0:
+                self.bright_suppress.setValue(75)
         self.sync_to_settings()
 
     def _apply_photo_portrait_preset(self) -> None:
@@ -833,6 +900,7 @@ class SettingsPanel(QWidget):
         self.chk_photo_detail.setChecked(True)
         self.chk_auto_lum_density.setChecked(True)
         self.chk_force_blacks.setChecked(True)
+        self.bright_suppress.setValue(75)
         self.chk_pass_neural.setChecked(False)
         self.chk_pass_opencv.setChecked(False)
         self.chk_pass_shadows.setChecked(False)
