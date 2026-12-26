@@ -429,10 +429,20 @@ class MainWindow(QMainWindow):
                 self.act_calibration.setChecked(False)
             self.load_file(path)
 
+    @staticmethod
+    def _cleanup_worker(worker) -> None:
+        if worker is None:
+            return
+        worker.blockSignals(True)
+        if worker.isRunning():
+            worker.wait(5000)
+        worker.deleteLater()
+
     def _start_trace_worker(self, obj: BedObject, center_on_finish: bool) -> None:
         if self._trace_worker is not None and self._trace_worker.isRunning():
             self.printer_panel.append_log("Trace already running; please wait.")
             return
+        self._cleanup_worker(self._trace_worker)
         if center_on_finish:
             self._pending_center.add(obj.object_id)
 
@@ -776,6 +786,7 @@ class MainWindow(QMainWindow):
         if not self.objects: return
         if self._slice_worker is not None and self._slice_worker.isRunning():
             return
+        self._cleanup_worker(self._slice_worker)
         self.btn_slice.setEnabled(False)
         self.btn_slice.setText("Slicing...")
         self.stats_label.setText("Slicing plate in background...")
@@ -981,3 +992,10 @@ class MainWindow(QMainWindow):
     def _estop_plot(self) -> None:
         if self.streamer and self.streamer.isRunning():
             self.streamer.emergency_stop()
+
+    def closeEvent(self, event) -> None:
+        self._cleanup_worker(self._trace_worker)
+        self._cleanup_worker(self._slice_worker)
+        self._trace_worker = None
+        self._slice_worker = None
+        super().closeEvent(event)

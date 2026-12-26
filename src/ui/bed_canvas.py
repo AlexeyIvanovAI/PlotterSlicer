@@ -422,33 +422,42 @@ class BedCanvas(QGraphicsView):
     ) -> None:
         if not layer.regions:
             return
-        combined = QPainterPath()
-        combined.setFillRule(Qt.OddEvenFill)
+        brush = QBrush(self._prepare_fill_color(layer, qcolor, auto_bw))
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(brush)
+
         for reg in layer.regions:
             if len(reg.exterior) < 3: continue
-            combined.addPolygon(QPolygonF([QPointF(px, bh - py) for px, py in reg.exterior]))
+            ext_poly = QPolygonF([QPointF(px, bh - py) for px, py in reg.exterior])
+            if not reg.holes:
+                painter.drawPolygon(ext_poly)
+                continue
+            path = QPainterPath()
+            path.setFillRule(Qt.OddEvenFill)
+            path.addPolygon(ext_poly)
             for hole in reg.holes:
                 if len(hole) >= 3:
-                    combined.addPolygon(QPolygonF([QPointF(px, bh - py) for px, py in hole]))
-        if not combined.isEmpty():
-            painter.fillPath(combined, QBrush(self._prepare_fill_color(layer, qcolor, auto_bw)))
+                    path.addPolygon(QPolygonF([QPointF(px, bh - py) for px, py in hole]))
+            painter.fillPath(path, brush)
 
     @staticmethod
-    def _append_polys_to_path(
-        polys, bh: float, dst_path: QPainterPath, travel_path: Optional[QPainterPath], prev_pt: Optional[QPointF]
+    def _paint_polys(
+        painter: QPainter,
+        polys,
+        bh: float,
+        pen: QPen,
+        travel_lines: Optional[List[Tuple[QPointF, QPointF]]],
+        prev_pt: Optional[QPointF],
     ) -> Optional[QPointF]:
+        painter.setPen(pen)
         for poly in polys:
             if len(poly.points) < 2: continue
-            x0, y0 = poly.points[0]
-            first  = QPointF(x0, bh - y0)
-            if travel_path is not None and prev_pt is not None:
-                travel_path.moveTo(prev_pt)
-                travel_path.lineTo(first)
-            dst_path.moveTo(first)
-            for px, py in poly.points[1:]:
-                dst_path.lineTo(px, bh - py)
-            lx, ly  = poly.points[-1]
-            prev_pt = QPointF(lx, bh - ly)
+            pts   = [QPointF(px, bh - py) for px, py in poly.points]
+            first = pts[0]
+            if travel_lines is not None and prev_pt is not None:
+                travel_lines.append((prev_pt, first))
+            painter.drawPolyline(QPolygonF(pts))
+            prev_pt = pts[-1]
         return prev_pt
 
     def _paint_layer_polylines(
@@ -457,23 +466,15 @@ class BedCanvas(QGraphicsView):
         layer: ColourLayer,
         bh: float,
         qcolor: QColor,
-        travel_path: Optional[QPainterPath],
+        travel_lines: Optional[List[Tuple[QPointF, QPointF]]],
         prev_pt: Optional[QPointF],
     ) -> Optional[QPointF]:
         if layer.outlines:
-            out_path = QPainterPath()
-            prev_pt  = self._append_polys_to_path(layer.outlines, bh, out_path, travel_path, prev_pt)
-            if not out_path.isEmpty():
-                painter.setPen(QPen(qcolor, 0.55, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-                painter.drawPath(out_path)
-
+            pen     = QPen(qcolor, 0.50, Qt.SolidLine, Qt.FlatCap, Qt.BevelJoin)
+            prev_pt = self._paint_polys(painter, layer.outlines, bh, pen, travel_lines, prev_pt)
         if self._show_hatches and layer.hatches:
-            hatch_path = QPainterPath()
-            prev_pt    = self._append_polys_to_path(layer.hatches, bh, hatch_path, travel_path, prev_pt)
-            if not hatch_path.isEmpty():
-                painter.setPen(QPen(qcolor, 0.38, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-                painter.drawPath(hatch_path)
-
+            pen     = QPen(qcolor, 0.36, Qt.SolidLine, Qt.FlatCap, Qt.BevelJoin)
+            prev_pt = self._paint_polys(painter, layer.hatches, bh, pen, travel_lines, prev_pt)
         return prev_pt
 
     def _paint_job_to_painter(
@@ -486,22 +487,23 @@ class BedCanvas(QGraphicsView):
                 if not qcolor.isValid(): qcolor = QColor("#111111")
                 self._paint_prepare_regions(painter, layer, bh, qcolor, settings.auto_bw_mode)
 
-        travel_path = QPainterPath() if self._show_travel else None
+        travel_lines: Optional[List[Tuple[QPointF, QPointF]]] = [] if self._show_travel else None
         prev_pt: Optional[QPointF] = None
         for layer in job.layers:
             if not layer.enabled: continue
             qcolor = QColor(layer.hex_color)
             if not qcolor.isValid(): qcolor = QColor("#111111")
-            prev_pt = self._paint_layer_polylines(painter, layer, bh, qcolor, travel_path, prev_pt)
+            prev_pt = self._paint_layer_polylines(painter, layer, bh, qcolor, travel_lines, prev_pt)
 
-        if travel_path is not None and not travel_path.isEmpty():
+        if travel_lines:
             painter.setPen(QPen(QColor(80, 175, 220, 120), 0.35, Qt.DashLine))
-            painter.drawPath(travel_path)
+            for p0, p1 in travel_lines:
+                painter.drawLine(p0, p1)
 
     def _build_static_pixmap(self, job: Optional[PlotJob], settings: PlotterSettings) -> QPixmap:
-        """Rasterize bed grid + vector layers once into a high-DPI 2000px offscreen QPixmap."""
+        """Rasterize bed grid + vector layers once into a crisp 1600px offscreen QPixmap."""
         bw, bh  = settings.bed_width_mm, settings.bed_height_mm
-        max_dim = 2000.0
+        max_dim = 1600.0
         scale   = max_dim / max(1.0, max(bw, bh))
         pw      = max(64, int(round(bw * scale)))
         ph      = max(64, int(round(bh * scale)))
@@ -509,7 +511,7 @@ class BedCanvas(QGraphicsView):
         pix = QPixmap(pw, ph)
         pix.fill(QColor("#F7F7F4"))
         painter = QPainter(pix)
-        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.Antialiasing, False)
         painter.scale(scale, scale)
         self._paint_bed_grid(painter, bw, bh)
         if job is not None:

@@ -941,16 +941,30 @@ class SettingsPanel(QWidget):
         self.sync_to_settings()
 
     def _apply_photo_portrait_preset(self) -> None:
-        self.chk_remove_bg.setChecked(True)
-        self.chk_pass_photo.setChecked(True)
-        self.chk_photo_detail.setChecked(True)
-        self.chk_auto_lum_density.setChecked(True)
-        self.chk_force_blacks.setChecked(True)
-        self.bright_suppress.setValue(75)
-        self.chk_pass_neural.setChecked(False)
-        self.chk_pass_opencv.setChecked(False)
-        self.chk_pass_shadows.setChecked(False)
-        self.chk_pass_color.setChecked(False)
-        self.chk_pass_cbn.setChecked(False)
-        self.chk_auto_bw.setChecked(True)
+        widgets = (
+            self.chk_remove_bg, self.chk_pass_photo, self.chk_photo_detail,
+            self.chk_auto_lum_density, self.chk_force_blacks, self.bright_suppress,
+            self.chk_pass_neural, self.chk_pass_opencv, self.chk_pass_shadows,
+            self.chk_pass_color, self.chk_pass_cbn, self.chk_auto_bw,
+        )
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            self.chk_remove_bg.setChecked(True)
+            self.chk_pass_photo.setChecked(True)
+            self.chk_photo_detail.setChecked(True)
+            self.chk_auto_lum_density.setChecked(True)
+            self.chk_force_blacks.setChecked(True)
+            self.bright_suppress.setValue(75)
+            self.lbl_bright_sup.setText("Bright Suppress: 0.75")
+            self.chk_pass_neural.setChecked(False)
+            self.chk_pass_opencv.setChecked(False)
+            self.chk_pass_shadows.setChecked(False)
+            self.chk_pass_color.setChecked(False)
+            self.chk_pass_cbn.setChecked(False)
+            self.chk_auto_bw.setChecked(True)
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
         self.sync_to_settings()
+        self.auto_bw_toggled.emit(True)

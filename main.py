@@ -8,10 +8,24 @@ optionally loads an SVG or image path passed on the command line.
 """
 
 import sys
+import traceback
 
 from PySide6.QtWidgets import QApplication
 
 from src.ui.main_window import MainWindow
+
+
+def _install_exception_hook(window: MainWindow) -> None:
+    """Log uncaught Python exceptions cleanly to stderr and Printer Log instead of silent crash."""
+    def _hook(exc_type, exc_val, exc_tb) -> None:
+        text = "".join(traceback.format_exception(exc_type, exc_val, exc_tb))
+        sys.stderr.write(text)
+        try:
+            window.printer_panel.append_log(f"Uncaught error: {exc_type.__name__}: {exc_val}")
+        except Exception:
+            pass
+
+    sys.excepthook = _hook
 
 
 # ---------- MAIN ----------
@@ -20,6 +34,7 @@ def main() -> int:
     app.setApplicationName("PlotterSlicer")
 
     window = MainWindow()
+    _install_exception_hook(window)
     window.show()
 
     # Load file immediately if launched with a path argument.
