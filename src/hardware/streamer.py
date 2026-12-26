@@ -1,7 +1,9 @@
 # @author Alexey Ivanov
 """Threaded Marlin G-code streamer with ok-handshake, pause/resume, pen-swap, and E-stop."""
 
+import os
 import re
+import socket
 import termios
 import threading
 import time
@@ -12,7 +14,49 @@ from PySide6.QtCore import QThread, Signal
 
 from src.core.gcode import MARKER_INITIAL_Z, MARKER_PEN_SWAP
 
-Z_DRAW_RE = re.compile(r"^(G1\s+Z)([-+]?\d*\.?\d+)(.*)$")
+Z_DRAW_RE          = re.compile(r"^(G1\s+Z)([-+]?\d*\.?\d+)(.*)$")
+BRIDGE_SOCKET_PATH = "/tmp/plotter_bridge.sock"
+
+
+class _BridgeTransport:
+    """File-like Unix socket transport talking to printer-listener's single-owner serial bridge."""
+
+    def __init__(self, sock_path: str = BRIDGE_SOCKET_PATH, timeout: float = 0.4):
+        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._sock.settimeout(timeout)
+        self._sock.connect(sock_path)
+        self._buf  = b""
+        self.is_open = True
+
+    def write(self, data: bytes) -> int:
+        self._sock.sendall(data)
+        return len(data)
+
+    def flush(self) -> None:
+        return
+
+    def readline(self) -> bytes:
+        while b"\n" not in self._buf:
+            try:
+                chunk = self._sock.recv(1024)
+            except socket.timeout:
+                return b""
+            if not chunk:
+                self.is_open = False
+                break
+            self._buf += chunk
+        if b"\n" in self._buf:
+            line, self._buf = self._buf.split(b"\n", 1)
+            return line + b"\n"
+        out, self._buf = self._buf, b""
+        return out
+
+    def close(self) -> None:
+        self.is_open = False
+        try:
+            self._sock.close()
+        except OSError:
+            pass
 
 
 class GCodeStreamer(QThread):
@@ -221,8 +265,18 @@ class GCodeStreamer(QThread):
         ser.rts = False
         return ser
 
-    def _wait_for_printer_ready(self) -> bool:
-        """Drain Marlin boot banner and verify live M115 -> ok handshake."""
+    def _open_transport(self):
+        """Prefer printer-listener's Unix socket bridge; fall back to direct serial if offline."""
+        if os.path.exists(BRIDGE_SOCKET_PATH):
+            try:
+                transport = _BridgeTransport(BRIDGE_SOCKET_PATH, timeout=0.4)
+                self.log_message.emit(f"Connected via serial bridge ({BRIDGE_SOCKET_PATH}).")
+                return transport, True
+            except OSError:
+                pass
+        return self._open_serial(), False
+
+    def _drain_boot_banner(self) -> bool:
         start_t   = time.monotonic()
         last_rx_t = start_t
         while time.monotonic() - start_t < 3.0:
@@ -231,8 +285,15 @@ class GCodeStreamer(QThread):
             reply = self._read_reply()
             if reply:
                 last_rx_t = time.monotonic()
-            elif time.monotonic() - start_t >= 1.5 and time.monotonic() - last_rx_t >= 0.6:
+                continue
+            if time.monotonic() - start_t >= 1.5 and time.monotonic() - last_rx_t >= 0.6:
                 break
+        return True
+
+    def _wait_for_printer_ready(self, via_bridge: bool = False) -> bool:
+        """Drain Marlin boot banner (direct open only) and verify live M115 -> ok handshake."""
+        if not via_bridge and not self._drain_boot_banner():
+            return False
 
         for attempt in range(1, 4):
             if self._cancel_requested or self._estop_requested:
@@ -258,8 +319,8 @@ class GCodeStreamer(QThread):
         self.log_message.emit(f"Connecting to {self.port} @ {self.baud_rate}...")
 
         try:
-            self._ser = self._open_serial()
-            if not self._wait_for_printer_ready():
+            self._ser, via_bridge = self._open_transport()
+            if not self._wait_for_printer_ready(via_bridge=via_bridge):
                 raise RuntimeError("Printer did not respond to M115 startup handshake.")
             self.log_message.emit("Connected (M115 ok). Starting plot...")
 
