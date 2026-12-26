@@ -1,6 +1,6 @@
 # PlotterSlicer
 
-`PlotterSlicer` is an open-source (GNU GPLv3) all-in-one 2D pen plotter slicer built for converted 3D printers (such as the Monoprice Maker Select Plus running ADVi3++), with modular G-code dialect support for GRBL/servo plotters. Instead of chaining four separate tools together -- a raster vectorizer, Inkscape, a path optimizer, and a serial sender -- `PlotterSlicer` handles image cleanup, vectorization, shading, toolpath sorting, and live USB streaming in one desktop application.
+`PlotterSlicer` is an open-source (GNU GPLv3) 2D pen plotter slicer I built for converted 3D printers like my Monoprice Maker Select Plus, with modular G-code support if you are running a GRBL servo plotter instead. Normally, turning a photo or SVG into a pen plot means juggling four separate apps: a raster vectorizer, Inkscape, a path sorter, and Pronterface or OctoPrint. That workflow gets old fast, so `PlotterSlicer` puts the entire pipeline in one window. It takes an image or SVG, cleans it up, generates hatch or squiggle shading, sorts the toolpaths, and fires the Marlin G-code straight over USB.
 
 ## Visual Pipeline Showcase
 
@@ -8,45 +8,45 @@
 | :---: | :---: | :---: |
 | ![Photo to Sliced Vectors](docs/images/JpegToSvgConversionExample.jpg) | ![Live Plotting on a 3D Printer](docs/images/MidPlottingExample.jpg) | ![Final Physical Output](docs/images/DrawnByPlotterEndProduct.jpg) |
 
-*Example hardware: Monoprice Maker Select Plus running ADVi3++ firmware with a Pentel R.S.V.P. ballpoint pen mounted to the print head.*
+*Shown above: a Monoprice Maker Select Plus running ADVi3++ firmware with a Pentel R.S.V.P. ballpoint pen mounted to the print head.*
 
-## What You Need (Prerequisites)
+## What You Need
 
-- **Hardware:**
-  - A 3D printer with a pen mount (Marlin / ADVi3++ Z-axis pen lift) or a GRBL servo pen plotter.
-  - A USB cable for direct plotting (or an SD card for offline `.gcode` files).
-  - Paper taped or clipped flat to the bed.
+- **On the hardware side of things:**
+  - A 3D printer with a pen mount (Marlin or ADVi3++ Z-axis pen lift) or a GRBL servo pen plotter.
+  - A USB cable to stream directly, or an SD card if you prefer exporting `.gcode` and printing offline.
+  - Paper taped or clipped flat to the build plate.
 - **Software:**
-  - Standalone builds for Linux, Windows, and macOS require no extra Python or library installs.
-  - Optional: NVIDIA CUDA drivers for faster ONNX neural tracing (falls back to CPU automatically if unavailable).
-  - Optional: `potrace` on your `PATH` for Inkscape-style smooth Bezier outlines (falls back to built-in OpenCV line-art tracing if `potrace` is not installed).
+  - The standalone builds for Linux, Windows, and macOS run out of the box with no Python setup needed.
+  - If you have an NVIDIA GPU with CUDA drivers, ONNX tracing will use it automatically and fall back to CPU if not.
+  - Installing `potrace` on your `PATH` is optional. If it is there, you get Inkscape-grade smooth Bezier outlines, and if it is missing, the app falls back to built-in OpenCV line-art tracing.
 
-## Core Features
+## What It Actually Does
 
-- **ONNX Neural Ink & Background Removal:** CPU/CUDA-capable `Informative Drawings` line-art extraction and `U2-Net-P` (`u2netp.onnx`) subject isolation, downloaded once on first use.
-- **Photo Engraving & Cel Colouring:** Cumulative multi-angle cross-hatching for real photographs, CIELAB k-means colour segmentation, and Colour-by-Number region labelling.
-- **Named Vectorizer Presets:** Save, load, and delete custom checkbox/slider recipes (including a tuned `Photo Portrait` preset) in `user_config.json`.
-- **Modular Shading Patterns (`PatternRegistry`):** Continuous Squiggle, Serpentine Hatch, Standard Hatch, Cross-Hatch, and Solid Fill with configurable inset clipping (`shapely`) and luminance-matched density.
-- **Swappable G-Code Dialects (`DialectRegistry`):** Built-in `Marlin (Z-Axis)`, `GRBL (Servo M3/M5)`, and `Custom Template` profiles.
-- **Direct USB Serial Streaming:** Cross-platform port auto-detection (`pyserial`), background `QThread` streamer with `ok` handshake, Pause/Resume, Cancel, Emergency Stop (`M112`), and interactive pen-swap pauses.
-- **Fast Interactive Bed Canvas:** Multi-object 2D plate with drag/scale handles, optional OpenGL GPU viewport, built-in Image Editor and Vector Editor, and a bounded Undo/Redo stack (`Ctrl+Z` / `Ctrl+Y`).
-- **Pre-Built Calibration Suite:** 5-point bed levelling grid, pen-height (`Z_DRAW`) step test, and hatch-density test pattern.
+- **ONNX Neural Ink and Background Removal:** Uses `Informative Drawings` for clean foreground line art and `U2-Net-P` (`u2netp.onnx`) to strip messy backgrounds down to pure white. Both models download once on first use.
+- **Photo Engraving and Cel Colouring:** Real photos get cumulative multi-angle cross-hatching mapped to pixel luminance, while anime or illustration artwork can be split with CIELAB k-means colour clustering or Colour-by-Number regions.
+- **Named Vectorizer Presets:** Save your own slider and checkbox recipes into `user_config.json` instead of re-tuning every time, or start from the built-in `Photo Portrait` preset.
+- **Modular Shading Patterns (`PatternRegistry`):** Pick between Continuous Squiggle, Serpentine Hatch, Standard Hatch, Cross-Hatch, and Solid Fill. Everything clips cleanly inside `shapely` inset boundaries so shading does not bleed over outlines.
+- **Swappable G-Code Dialects (`DialectRegistry`):** Switch between `Marlin (Z-Axis)`, `GRBL (Servo M3/M5)`, and `Custom Template` profiles depending on your machine.
+- **Direct USB Serial Streaming:** Auto-detects serial ports with `pyserial` and streams on a background `QThread` with Marlin `ok` handshaking, Pause/Resume, Cancel, Emergency Stop (`M112`), and interactive pen-swap pauses between colour layers. On Linux, it also works with a single-owner Unix socket serial bridge so touching the port does not freeze ADVi3++ screens.
+- **Interactive Bed Canvas and Editors:** Drag and scale multiple objects right on the 200x200 mm bed, toggle the OpenGL GPU viewport when files get dense, touch up pixels or paths in the built-in Image Editor and Vector Editor, and step back with a bounded Undo/Redo stack (`Ctrl+Z` / `Ctrl+Y`).
+- **Built-in Calibration Tests:** Includes a 5-point bed levelling grid, a `Z_DRAW` pen-height step test, and a hatch-density test pattern.
 
-## Installation & Building From Source
+## Installation and Building From Source
 
-### Option A: Download & Run (Recommended)
-Pre-built standalone binaries for **Linux**, **Windows**, and **macOS** are published on the [Latest Releases](https://github.com/AlexeyIvanovAI/PlotterSlicer/releases/latest) page:
+### Option A: Download and Run
+Grab the pre-built standalone archive for Linux, Windows, or macOS from the [Latest Releases](https://github.com/AlexeyIvanovAI/PlotterSlicer/releases/latest) page:
 
 1. Download the archive for your OS:
    - **Linux:** `PlotterSlicer-linux-x86_64.tar.gz`
    - **Windows:** `PlotterSlicer-windows-amd64.zip`
    - **macOS:** `PlotterSlicer-macos-arm64.zip` (or `x86_64`)
-2. Extract the archive and launch `PlotterSlicer` (`PlotterSlicer.exe` on Windows, `PlotterSlicer.app` on macOS).
-3. *(Optional)* Install `potrace` on your system `PATH` for smooth Bezier line-art tracing.
-4. ONNX models and `user_config.json` are stored automatically in your per-user application data directory.
+2. Extract it and launch `PlotterSlicer` (`PlotterSlicer.exe` on Windows, `PlotterSlicer.app` on macOS).
+3. *(Optional)* Install `potrace` on your `PATH` if you want Bezier curve fitting for line art.
+4. Downloaded ONNX models and `user_config.json` are saved automatically in your per-user app data folder.
 
 ### Option B: Run or Compile From Source
-Requires **Python 3.10+** (tested on Python 3.12).
+Requires **Python 3.10+** (tested on Python 3.12). Setting it up is pretty straightforward:
 
 ```bash
 git clone https://github.com/AlexeyIvanovAI/PlotterSlicer.git
@@ -58,46 +58,46 @@ Activate the virtual environment:
 - **Linux / macOS:** `source .venv/bin/activate`
 - **Windows (PowerShell):** `.venv\Scripts\Activate.ps1`
 
-Install dependencies and launch:
+Install the dependencies and run:
 ```bash
 pip install -r requirements.txt
 python main.py
 ```
 
-You can also pass an SVG or image path directly:
+You can also pass a file right into it on launch:
 ```bash
 python main.py /path/to/drawing.svg
 ```
 
-To compile a standalone binary locally using PyInstaller:
+If you want to compile a standalone binary locally with PyInstaller:
 ```bash
 pip install pyinstaller
 python scripts/build.py --clean --archive
 ```
-Build outputs are written to `dist/PlotterSlicer/` (or `dist/PlotterSlicer.app` on macOS) and packaged into `dist/PlotterSlicer-<os>-<arch>.tar.gz` or `.zip`.
+That spits out the executable under `dist/PlotterSlicer/` (or `dist/PlotterSlicer.app` on macOS) and packs a release archive under `dist/`.
 
-## Quick-Start Workflow (First Plot in 5 Steps)
+## First Plot in 5 Steps
 
-1. **Load an Image or SVG:** Click `Open SVG / Image` (or pass a file path on launch) to place your artwork on the 200x200 mm bed.
-2. **Pick a Tracing Preset & Re-Trace:** In the `Objects` tab, choose a preset (such as `Photo Portrait` or `Anime Line Art + Colour`), toggle any stackable trace passes you want, and click `Re-Trace Image`.
-3. **Set Bed Size & Pen Heights:** In the `Global` tab, verify your bed dimensions, printable area, `Z_DRAW` (pen down height, default `1.4 mm`), and `Z_TRAVEL` (pen lift height, default `10.0 mm`).
-4. **Hit `Slice`:** Inspect the toolpaths, layer colours, and estimated plot time on the 2D preview canvas.
-5. **Click `Start Plot` (or `Export G-Code`):** Select your USB serial port and stream directly to the printer, or save a `.gcode` file to an SD card.
+1. **Load a File:** Click `Open SVG / Image` to drop your artwork onto the 200x200 mm bed.
+2. **Trace It:** In the `Objects` tab, pick a preset like `Photo Portrait` or toggle the trace passes you want, then click `Re-Trace Image`.
+3. **Check Bed and Pen Heights:** In the `Global` tab, check your bed size, printable box, `Z_DRAW` (pen down height, default `1.4 mm`), and `Z_TRAVEL` (pen lift height, default `10.0 mm`).
+4. **Slice:** Hit `Slice` to clip everything to the printable area, generate the shading, sort paths by nearest neighbour, and see the estimated plot time.
+5. **Plot:** Pick your USB port and click `Start Plot` to stream live, or click `Export G-Code` to save a `.gcode` file for your SD card.
 
-## Project Architecture & License
+## Project Layout and License
 
 ```text
 PlotterSlicer/
-|-- main.py                  # Application entry point and window/icon setup
-|-- PlotterSlicer.spec       # Cross-platform PyInstaller bundle configuration
-|-- scripts/build.py         # Standalone build and archive packager
+|-- main.py                  # App entry point and window/icon setup
+|-- PlotterSlicer.spec       # Cross-platform PyInstaller spec
+|-- scripts/build.py         # Standalone build and archive script
 |-- docs/images/             # Showcase photos for README
 |-- assets/icons/            # App icons (.png, .ico, .icns)
 |-- src/
 |   |-- core/                # Settings, presets, config store, plate/history, G-code, optimizer, time estimator
-|   |-- vision/              # ONNX neural ink & bg removal, Potrace, cel colour, photo engraving, exporters
+|   |-- vision/              # ONNX neural ink and bg removal, Potrace, cel colour, photo engraving, exporters
 |   |-- slicer/              # SVG parser, PatternRegistry shading, DialectRegistry, calibration, pipeline
-|   |-- hardware/            # Serial port auto-detection and threaded G-code streamer
+|   |-- hardware/            # Serial port detector and threaded G-code streamer
 |   |-- ui/                  # Qt6 main window, 2D bed canvas, settings sidebar, printer dock, editors
 |-- tests/                   # Unit tests for presets, exports, history, dialects, patterns, portability
 ```
