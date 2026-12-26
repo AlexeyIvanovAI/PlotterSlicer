@@ -42,6 +42,7 @@ from src.ui.pen_swap_dialog import PenSwapDialog
 from src.ui.printer_panel import PrinterPanel
 from src.ui.settings_panel import SettingsPanel
 from src.ui.styles import DARK_STYLESHEET
+from src.ui.slice_worker import SliceWorker
 from src.ui.trace_worker import TraceWorker
 from src.ui.vector_editor import VectorEditorDialog
 from src.vision.colour_by_number import CbnPaletteEntry, describe_hex_color
@@ -68,6 +69,8 @@ class MainWindow(QMainWindow):
         self._next_obj_id:    int                     = 1
         self._pending_center: Set[int]                = set()
         self._trace_worker:   Optional[TraceWorker]   = None
+        self._slice_worker:   Optional[SliceWorker]   = None
+        self._last_hits_sig:  Optional[tuple]         = None
         self.slicer_job:      Optional[PlotJob]       = None
         self.calibration_job: Optional[PlotJob]       = None
         self.streamer:        Optional[GCodeStreamer] = None
@@ -281,7 +284,13 @@ class MainWindow(QMainWindow):
         self.slicer_job       = job
         lock_map              = {o.object_id: o.locked for o in self.objects}
         self.canvas.set_plate_objects(obj_bounds, self.selected_obj_id, lock_map)
-        self.canvas.set_region_hit_polys(hits)
+        hits_sig = tuple(
+            (o.object_id, o.visible, round(o.center_x_mm, 3), round(o.center_y_mm, 3), round(o.scale, 4), len(hits))
+            for o in self.objects
+        )
+        if hits_sig != self._last_hits_sig:
+            self._last_hits_sig = hits_sig
+            self.canvas.set_region_hit_polys(hits)
         if not self._is_calibration_mode():
             self.canvas.render_job(self.slicer_job, self.settings, fit=fit)
             self._update_stats()
@@ -713,14 +722,45 @@ class MainWindow(QMainWindow):
         self._rebuild_plate(slice_mode=False, fit=False)
 
     def slice_current(self) -> None:
-        """Clip, hatch, merge, and optimize all visible plate objects."""
+        """Clip, hatch, merge, and optimize all visible plate objects in a background worker."""
         self.settings_panel.sync_to_settings()
         if self._is_calibration_mode():
             self._generate_calibration(self.calibration_panel.current_test_key())
             return
         if not self.objects: return
-        self._rebuild_plate(slice_mode=True, fit=False)
+        if self._slice_worker is not None and self._slice_worker.isRunning():
+            return
+        self.btn_slice.setEnabled(False)
+        self.btn_slice.setText("Slicing...")
+        self.stats_label.setText("Slicing plate in background...")
+        self._slice_worker = SliceWorker(self.objects, self.settings, self)
+        self._slice_worker.finished_ok.connect(self._on_slice_done)
+        self._slice_worker.failed.connect(self._on_slice_failed)
+        self._slice_worker.start()
+
+    def _on_slice_done(self, job, obj_bounds, hits, est) -> None:
+        self.btn_slice.setEnabled(True)
+        self.btn_slice.setText("Slice")
+        self._set_slice_state(True)
+        self.slicer_job = job
+        lock_map        = {o.object_id: o.locked for o in self.objects}
+        self.canvas.set_plate_objects(obj_bounds, self.selected_obj_id, lock_map)
+        self.canvas.set_region_hit_polys(hits)
+        if not self._is_calibration_mode():
+            self.canvas.render_job(self.slicer_job, self.settings, fit=False)
+            self.printer_panel.set_estimated_time(est.total_sec)
+            enabled_cnt = sum(1 for lyr in job.layers if lyr.enabled)
+            self.stats_label.setText(
+                f"SLICED: {job.source_path}  |  Est. Time: {format_duration(est.total_sec)}  |  "
+                f"Layers: {enabled_cnt}/{len(job.layers)}  |  Draw: {est.draw_mm:.1f} mm  |  Z-Lifts: {est.z_lifts}"
+            )
         self.printer_panel.append_log(f"Sliced plate ({len(self.objects)} object(s), clipped & optimized).")
+
+    def _on_slice_failed(self, err: str) -> None:
+        self.btn_slice.setEnabled(True)
+        self.btn_slice.setText("Slice")
+        self.stats_label.setText(f"Slice failed: {err}")
+        self.printer_panel.append_log(f"Slice error: {err}")
 
     def apply_layer_changes(self) -> None:
         obj = self._selected_object()

@@ -168,7 +168,7 @@ class SettingsPanel(QWidget):
 
         self.chk_auto_center = QCheckBox("Auto-Center on Load")
         self.chk_auto_center.setChecked(self._settings.auto_center)
-        self.chk_auto_center.toggled.connect(self._on_changed)
+        self.chk_auto_center.toggled.connect(self.sync_to_settings)
         vbox.addWidget(self.chk_auto_center)
 
         self.chk_skirt = QCheckBox("Draw skirt boundary")

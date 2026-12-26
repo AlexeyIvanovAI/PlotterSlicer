@@ -4,7 +4,7 @@
 import math
 from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -16,7 +16,7 @@ from PySide6.QtGui import (
     QPolygonF,
     QWheelEvent,
 )
-from PySide6.QtWidgets import QGraphicsPolygonItem, QGraphicsScene, QGraphicsView
+from PySide6.QtWidgets import QGraphicsItem, QGraphicsScene, QGraphicsView
 from shapely.geometry import Point, Polygon
 
 from src.core.settings import ColourLayer, PlotJob, PlotterSettings, Point2D
@@ -35,8 +35,12 @@ class BedCanvas(QGraphicsView):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._scene = QGraphicsScene(self)
+        self._scene.setItemIndexMethod(QGraphicsScene.NoIndex)
         self.setScene(self._scene)
         self.setRenderHint(QPainter.Antialiasing, True)
+        self.setViewportUpdateMode(QGraphicsView.SmartViewportUpdate)
+        self.setOptimizationFlag(QGraphicsView.DontSavePainterState, True)
+        self.setOptimizationFlag(QGraphicsView.DontAdjustForAntialiasing, True)
         self.setDragMode(QGraphicsView.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
@@ -45,6 +49,11 @@ class BedCanvas(QGraphicsView):
         self._show_travel    = False
         self._show_hatches   = True
         self._prepare_mode   = True
+        self._total_segments = 0
+        self._aa_timer       = QTimer(self)
+        self._aa_timer.setSingleShot(True)
+        self._aa_timer.setInterval(150)
+        self._aa_timer.timeout.connect(self._restore_antialiasing)
         self._last_job:      Optional[PlotJob]         = None
         self._last_settings: Optional[PlotterSettings] = None
 
@@ -62,6 +71,9 @@ class BedCanvas(QGraphicsView):
         self._drag_anchor:    Point2D                          = (0.0, 0.0)
         self._orig_art_rect:  Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
         self._orig_bnd_rect:  Tuple[float, float, float, float] = (25.0, 25.0, 150.0, 150.0)
+
+    def _restore_antialiasing(self) -> None:
+        self.setRenderHint(QPainter.Antialiasing, self._total_segments <= 15000)
 
     def set_prepare_mode(self, prepare: bool) -> None:
         self._prepare_mode = prepare
@@ -291,6 +303,8 @@ class BedCanvas(QGraphicsView):
             self.render_job(self._last_job, self._last_settings, fit=False)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
+        self.setRenderHint(QPainter.Antialiasing, False)
+        self._aa_timer.start()
         factor = 1.15 if event.angleDelta().y() > 0 else 1.0 / 1.15
         self.scale(factor, factor)
 
@@ -317,17 +331,23 @@ class BedCanvas(QGraphicsView):
         bed_pen.setCosmetic(False)
         self._scene.addRect(QRectF(0.0, 0.0, bw, bh), bed_pen, QBrush(QColor("#F7F7F4")))
 
-        minor_pen = QPen(QColor("#E2E5EA"), 0.3)
-        major_pen = QPen(QColor("#C8CDD6"), 0.5)
+        minor_path = QPainterPath()
+        major_path = QPainterPath()
         x = 10.0
         while x < bw:
-            self._scene.addLine(x, 0.0, x, bh, major_pen if int(round(x)) % 50 == 0 else minor_pen)
+            dst = major_path if int(round(x)) % 50 == 0 else minor_path
+            dst.moveTo(x, 0.0)
+            dst.lineTo(x, bh)
             x += 10.0
         y = 10.0
         while y < bh:
-            self._scene.addLine(0.0, y, bw, y, major_pen if int(round(y)) % 50 == 0 else minor_pen)
+            dst = major_path if int(round(y)) % 50 == 0 else minor_path
+            dst.moveTo(0.0, y)
+            dst.lineTo(bw, y)
             y += 10.0
 
+        self._scene.addPath(minor_path, QPen(QColor("#E2E5EA"), 0.3))
+        self._scene.addPath(major_path, QPen(QColor("#C8CDD6"), 0.5))
         self._scene.addLine(0.0, bh, 15.0, bh, QPen(QColor("#D94A4A"), 1.0))
         self._scene.addLine(0.0, bh, 0.0, bh - 15.0, QPen(QColor("#3CA35B"), 1.0))
 
@@ -348,7 +368,6 @@ class BedCanvas(QGraphicsView):
             lum = layer.effective_luminance()
             if not layer.shading_enabled or lum >= 0.85:
                 return QColor(240, 240, 240, 25)
-            # Darker luminance -> darker, higher-opacity fill so blacks clearly read as black.
             shade = int(round(max(12.0, min(215.0, lum * 220.0))))
             alpha = int(round(165.0 - lum * 115.0))
             return QColor(shade, shade, shade, max(45, min(175, alpha)))
@@ -357,47 +376,68 @@ class BedCanvas(QGraphicsView):
         fill.setAlpha(115 if layer.shading_enabled else 35)
         return fill
 
-    def _draw_prepare_regions(self, layer: ColourLayer, bh: float, qcolor: QColor, auto_bw: bool) -> None:
+    def _draw_prepare_regions(
+        self, layer: ColourLayer, bh: float, qcolor: QColor, auto_bw: bool, cache_heavy: bool
+    ) -> None:
         if not layer.regions:
             return
-        brush  = QBrush(self._prepare_fill_color(layer, qcolor, auto_bw))
-        no_pen = QPen(Qt.NoPen)
+        combined = QPainterPath()
+        combined.setFillRule(Qt.OddEvenFill)
 
         for reg in layer.regions:
             if len(reg.exterior) < 3: continue
-            if not reg.holes:
-                qpoly = QPolygonF([self._to_scene(px, py, bh) for px, py in reg.exterior])
-                item  = QGraphicsPolygonItem(qpoly)
-                item.setPen(no_pen)
-                item.setBrush(brush)
-                self._scene.addItem(item)
-                continue
-
-            path = QPainterPath()
-            path.setFillRule(Qt.OddEvenFill)
-            path.addPolygon(QPolygonF([self._to_scene(px, py, bh) for px, py in reg.exterior]))
+            combined.addPolygon(QPolygonF([QPointF(px, bh - py) for px, py in reg.exterior]))
             for hole in reg.holes:
                 if len(hole) >= 3:
-                    path.addPolygon(QPolygonF([self._to_scene(px, py, bh) for px, py in hole]))
-            self._scene.addPath(path, no_pen, brush)
+                    combined.addPolygon(QPolygonF([QPointF(px, bh - py) for px, py in hole]))
 
-    def _draw_layer_polylines(
-        self, layer: ColourLayer, bh: float, qcolor: QColor, travel_pen: QPen, prev_pt: Optional[QPointF]
+        if combined.isEmpty():
+            return
+        item = self._scene.addPath(combined, QPen(Qt.NoPen), QBrush(self._prepare_fill_color(layer, qcolor, auto_bw)))
+        if cache_heavy:
+            item.setCacheMode(QGraphicsItem.DeviceCoordinateCache)
+
+    @staticmethod
+    def _append_polys_to_path(
+        polys, bh: float, dst_path: QPainterPath, travel_path: Optional[QPainterPath], prev_pt: Optional[QPointF]
     ) -> Optional[QPointF]:
-        outline_pen = QPen(qcolor, 0.55, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-        hatch_pen   = QPen(qcolor, 0.38, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-        polys       = list(layer.outlines) + (list(layer.hatches) if self._show_hatches else [])
-
         for poly in polys:
             if len(poly.points) < 2: continue
-            first = self._to_scene(poly.points[0][0], poly.points[0][1], bh)
-            if self._show_travel and prev_pt is not None:
-                self._scene.addLine(prev_pt.x(), prev_pt.y(), first.x(), first.y(), travel_pen)
-            path = QPainterPath(first)
+            x0, y0 = poly.points[0]
+            first  = QPointF(x0, bh - y0)
+            if travel_path is not None and prev_pt is not None:
+                travel_path.moveTo(prev_pt)
+                travel_path.lineTo(first)
+            dst_path.moveTo(first)
             for px, py in poly.points[1:]:
-                path.lineTo(self._to_scene(px, py, bh))
-            self._scene.addPath(path, hatch_pen if poly.is_hatch else outline_pen)
-            prev_pt = self._to_scene(poly.points[-1][0], poly.points[-1][1], bh)
+                dst_path.lineTo(px, bh - py)
+            lx, ly  = poly.points[-1]
+            prev_pt = QPointF(lx, bh - ly)
+        return prev_pt
+
+    def _draw_layer_polylines(
+        self,
+        layer: ColourLayer,
+        bh: float,
+        qcolor: QColor,
+        travel_path: Optional[QPainterPath],
+        prev_pt: Optional[QPointF],
+        cache_heavy: bool,
+    ) -> Optional[QPointF]:
+        if layer.outlines:
+            out_path = QPainterPath()
+            prev_pt  = self._append_polys_to_path(layer.outlines, bh, out_path, travel_path, prev_pt)
+            if not out_path.isEmpty():
+                item = self._scene.addPath(out_path, QPen(qcolor, 0.55, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                if cache_heavy: item.setCacheMode(QGraphicsItem.DeviceCoordinateCache)
+
+        if self._show_hatches and layer.hatches:
+            hatch_path = QPainterPath()
+            prev_pt    = self._append_polys_to_path(layer.hatches, bh, hatch_path, travel_path, prev_pt)
+            if not hatch_path.isEmpty():
+                item = self._scene.addPath(hatch_path, QPen(qcolor, 0.38, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                if cache_heavy: item.setCacheMode(QGraphicsItem.DeviceCoordinateCache)
+
         return prev_pt
 
     def render_job(
@@ -420,25 +460,38 @@ class BedCanvas(QGraphicsView):
                 self._draw_corner_handles((bx, by, bx + p_w, by + p_h), bh, "#4FA3D1")
 
         if job is None:
+            self._total_segments = 0
+            self.setRenderHint(QPainter.Antialiasing, True)
             if fit: self.fit_bed(settings)
             return
 
-        # Pass 1 (Prepare mode): render semi-transparent filled regions underneath outlines.
+        total_segs = sum(
+            max(0, len(p.points) - 1)
+            for lyr in job.layers if lyr.enabled
+            for p in (lyr.outlines + (lyr.hatches if self._show_hatches else []))
+        )
+        self._total_segments = total_segs
+        self.setRenderHint(QPainter.Antialiasing, total_segs <= 15000)
+        cache_heavy = total_segs > 2000
+
         if self._prepare_mode:
             for layer in job.layers:
                 if not layer.enabled: continue
                 qcolor = QColor(layer.hex_color)
                 if not qcolor.isValid(): qcolor = QColor("#111111")
-                self._draw_prepare_regions(layer, bh, qcolor, settings.auto_bw_mode)
+                self._draw_prepare_regions(layer, bh, qcolor, settings.auto_bw_mode, cache_heavy)
 
-        # Pass 2: render outlines and sliced hatch strokes on top.
-        travel_pen = QPen(QColor(80, 175, 220, 120), 0.35, Qt.DashLine)
+        travel_path = QPainterPath() if self._show_travel else None
         prev_pt: Optional[QPointF] = None
         for layer in job.layers:
             if not layer.enabled: continue
             qcolor = QColor(layer.hex_color)
             if not qcolor.isValid(): qcolor = QColor("#111111")
-            prev_pt = self._draw_layer_polylines(layer, bh, qcolor, travel_pen, prev_pt)
+            prev_pt = self._draw_layer_polylines(layer, bh, qcolor, travel_path, prev_pt, cache_heavy)
+
+        if travel_path is not None and not travel_path.isEmpty():
+            t_item = self._scene.addPath(travel_path, QPen(QColor(80, 175, 220, 120), 0.35, Qt.DashLine))
+            if cache_heavy: t_item.setCacheMode(QGraphicsItem.DeviceCoordinateCache)
 
         if self._prepare_mode and not job.source_path.startswith("calibration:"):
             self._draw_object_boxes(bh)
