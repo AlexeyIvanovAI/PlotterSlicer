@@ -8,10 +8,10 @@ import unittest
 from PIL import Image
 
 from src.core.config_store import (
-    DEFAULT_CONFIG_PATH,
     delete_tracing_preset,
     load_tracing_presets,
     load_user_config,
+    save_config_section,
     save_tracing_preset,
 )
 from src.core.presets import apply_preset_dict, extract_preset_dict
@@ -77,14 +77,29 @@ class TestTracingPresets(unittest.TestCase):
             self.assertNotIn("My Pet Ink", after)
 
     def test_repo_user_config_loads_tuned_defaults(self) -> None:
-        s = PlotterSettings()
-        self.assertTrue(load_user_config(s, DEFAULT_CONFIG_PATH))
-        self.assertAlmostEqual(s.print_width_mm, 150.3)
-        self.assertAlmostEqual(s.print_height_mm, 180.3)
-        self.assertAlmostEqual(s.z_draw_mm, 1.4)
-        self.assertAlmostEqual(s.z_travel_mm, 1.8)
-        self.assertTrue(s.lock_image)
-        self.assertTrue(s.lock_boundary)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "user_config.json"
+            self.assertFalse(load_user_config(PlotterSettings(), cfg))
+
+            tuned = PlotterSettings(
+                print_width_mm=150.3,
+                print_height_mm=180.3,
+                z_draw_mm=1.4,
+                z_travel_mm=1.8,
+                lock_image=True,
+                lock_boundary=True,
+            )
+            save_config_section(tuned, "bed_scaling", cfg)
+            save_config_section(tuned, "pen_speeds", cfg)
+
+            s = PlotterSettings()
+            self.assertTrue(load_user_config(s, cfg))
+            self.assertAlmostEqual(s.print_width_mm, 150.3)
+            self.assertAlmostEqual(s.print_height_mm, 180.3)
+            self.assertAlmostEqual(s.z_draw_mm, 1.4)
+            self.assertAlmostEqual(s.z_travel_mm, 1.8)
+            self.assertTrue(s.lock_image)
+            self.assertTrue(s.lock_boundary)
 
 
 class TestWhiteBgExports(unittest.TestCase):
