@@ -20,7 +20,11 @@ from src.core.settings import (
 )
 from src.slicer.svg_parser import parse_svg
 from src.vision.cel_color import _chaikin_smooth_closed, _region_pole
-from src.vision.potrace_vectorizer import _rescale_polylines, is_potrace_available
+from src.vision.potrace_vectorizer import (
+    _rescale_polylines,
+    find_potrace_binary,
+    potrace_subprocess_kwargs,
+)
 
 # (label, spacing_mm, angle_deg) ordered light -> deepest black
 _LEVEL_PRESETS: List[Tuple[str, float, float]] = [
@@ -97,7 +101,8 @@ def _extract_xdog_detail_layer(
     gray: np.ndarray, raw_gray: np.ndarray, settings: PlotterSettings
 ) -> Optional[ColourLayer]:
     """Run high-threshold XDoG -> Potrace for crisp landmarks, clamped off white fur (lum > 0.80)."""
-    if not is_potrace_available():
+    potrace_bin = find_potrace_binary()
+    if not potrace_bin:
         return None
 
     h, w     = gray.shape[:2]
@@ -133,13 +138,13 @@ def _extract_xdog_detail_layer(
         svg_path = Path(tmp) / "xdog.svg"
         bw_img.save(bmp_path, format="BMP")
         cmd = [
-            "potrace", "-s",
+            potrace_bin, "-s",
             "-t", str(turdsize),
             "-a", f"{max(0.0, min(1.34, float(settings.potrace_alphamax))):.2f}",
             "-O", f"{max(0.0, float(settings.potrace_opttolerance)):.2f}",
             "-o", str(svg_path), str(bmp_path),
         ]
-        subprocess.run(cmd, check=True, capture_output=True, text=True)
+        subprocess.run(cmd, **potrace_subprocess_kwargs())
         svg_layers = parse_svg(str(svg_path), curve_steps=settings.curve_steps)
 
     outlines: List[Polyline] = []

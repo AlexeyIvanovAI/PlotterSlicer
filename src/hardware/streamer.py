@@ -4,10 +4,15 @@
 import os
 import re
 import socket
-import termios
+import sys
 import threading
 import time
 from typing import List, Optional
+
+if sys.platform.startswith("linux"):
+    import termios
+else:
+    termios = None
 
 import serial
 from PySide6.QtCore import QThread, Signal
@@ -239,6 +244,18 @@ class GCodeStreamer(QThread):
         cmd = self._rewrite_z_draw_if_adjusted(cmd)
         return self._send_and_wait_ok(cmd)
 
+    @staticmethod
+    def _disable_hupcl(ser: serial.Serial) -> None:
+        if termios is None:
+            return
+        try:
+            fd       = ser.fileno()
+            attrs    = termios.tcgetattr(fd)
+            attrs[2] = attrs[2] & ~termios.HUPCL
+            termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        except (termios.error, OSError):
+            pass
+
     def _open_serial(self) -> serial.Serial:
         """Open serial without asserting DTR/RTS or hardware/software flow control."""
         ser          = serial.Serial()
@@ -252,22 +269,15 @@ class GCodeStreamer(QThread):
         ser.rts      = False
         ser.open()
 
-        # Clear HUPCL so closing the port does not reset the ATmega2560.
-        try:
-            fd       = ser.fileno()
-            attrs    = termios.tcgetattr(fd)
-            attrs[2] = attrs[2] & ~termios.HUPCL
-            termios.tcsetattr(fd, termios.TCSANOW, attrs)
-        except (termios.error, OSError):
-            pass
-
+        self._disable_hupcl(ser)
         ser.dtr = False
         ser.rts = False
         return ser
 
     def _open_transport(self):
-        """Prefer printer-listener's Unix socket bridge; fall back to direct serial if offline."""
-        if os.path.exists(BRIDGE_SOCKET_PATH):
+        """Prefer Linux printer-listener Unix socket bridge; fall back to direct serial."""
+        has_unix = sys.platform.startswith("linux") and hasattr(socket, "AF_UNIX")
+        if has_unix and os.path.exists(BRIDGE_SOCKET_PATH):
             try:
                 transport = _BridgeTransport(BRIDGE_SOCKET_PATH, timeout=0.4)
                 self.log_message.emit(f"Connected via serial bridge ({BRIDGE_SOCKET_PATH}).")

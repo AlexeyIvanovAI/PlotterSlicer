@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.time_estimator import format_duration, format_mmss
-from src.hardware.port_detector import detect_serial_ports
+from src.hardware.port_detector import default_port_placeholder, detect_serial_ports
 
 
 class PrinterPanel(QWidget):
@@ -132,7 +132,8 @@ class PrinterPanel(QWidget):
         self.port_combo.clear()
         ports = detect_serial_ports()
         if not ports:
-            self.port_combo.addItem("/dev/ttyUSB0", "/dev/ttyUSB0")
+            fallback = default_port_placeholder()
+            self.port_combo.addItem(fallback, fallback)
         else:
             for info in ports:
                 self.port_combo.addItem(info.display_label(), info.device)

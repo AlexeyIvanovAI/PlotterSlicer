@@ -4,13 +4,15 @@
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
-from typing import List
+from typing import Dict, List, Optional
 
 import cv2
 import numpy as np
 from PIL import Image
 
+from src.core.paths import resource_path
 from src.core.settings import (
     PREPROCESS_BRIGHTNESS,
     PREPROCESS_NEURAL,
@@ -22,8 +24,25 @@ from src.slicer.svg_parser import parse_svg
 from src.vision.neural_line_art import extract_neural_ink_gray
 
 
+def find_potrace_binary() -> Optional[str]:
+    """Locate bundled bin/potrace(.exe) first, then fall back to PATH."""
+    exe_name = "potrace.exe" if sys.platform.startswith("win") else "potrace"
+    bundled  = resource_path(f"bin/{exe_name}")
+    if bundled.is_file():
+        return str(bundled)
+    return shutil.which("potrace")
+
+
+def potrace_subprocess_kwargs() -> Dict[str, object]:
+    """Return subprocess kwargs that suppress console windows on Windows."""
+    kwargs: Dict[str, object] = {"check": True, "capture_output": True, "text": True}
+    if sys.platform.startswith("win") and hasattr(subprocess, "CREATE_NO_WINDOW"):
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    return kwargs
+
+
 def is_potrace_available() -> bool:
-    return shutil.which("potrace") is not None
+    return find_potrace_binary() is not None
 
 
 def _scharr_edge_gate(gray: np.ndarray, sens: int, tc: int) -> np.ndarray:
@@ -114,10 +133,10 @@ def extract_potrace_line_art_and_mask(
     rgb: np.ndarray, settings: PlotterSettings
 ) -> tuple[ColourLayer, np.ndarray]:
     """Vectorize B&W ink bitmap via potrace -s and return (ColourLayer, ink_mask_at_rgb_res)."""
-    if not is_potrace_available():
+    potrace_bin = find_potrace_binary()
+    if not potrace_bin:
         raise RuntimeError(
-            "potrace CLI is not installed. Install it on Ubuntu with:\n"
-            "  sudo apt update && sudo apt install -y potrace"
+            "potrace CLI is not installed. Install potrace or use OpenCV line-art fallback."
         )
 
     ink_mask, scale = _build_bw_bitmap(rgb, settings)
@@ -134,7 +153,7 @@ def extract_potrace_line_art_and_mask(
         bw_img.save(bmp_path, format="BMP")
 
         cmd = [
-            "potrace",
+            potrace_bin,
             "-s",
             "-t", str(turdsize),
             "-a", f"{alphamax:.2f}",
@@ -142,7 +161,7 @@ def extract_potrace_line_art_and_mask(
             "-o", str(svg_path),
             str(bmp_path),
         ]
-        subprocess.run(cmd, check=True, capture_output=True, text=True)
+        subprocess.run(cmd, **potrace_subprocess_kwargs())
         svg_layers = parse_svg(str(svg_path), curve_steps=settings.curve_steps)
 
     outlines: List[Polyline] = []

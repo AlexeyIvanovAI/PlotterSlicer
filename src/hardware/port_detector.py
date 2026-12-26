@@ -2,6 +2,7 @@
 """Auto-detect connected USB-serial 3D printers and plotters."""
 
 from dataclasses import dataclass
+import sys
 from typing import List
 
 from serial.tools import list_ports
@@ -13,10 +14,14 @@ PRINTER_KEYWORDS = (
     "ft232",
     "cp210",
     "usb serial",
+    "usbserial",
+    "usbmodem",
     "arduino",
     "marlin",
     "ttyusb",
     "ttyacm",
+    "cu.",
+    "com",
 )
 
 
@@ -50,3 +55,12 @@ def detect_serial_ports() -> List[SerialPortInfo]:
         )
     results.sort(key=lambda item: (not item.is_likely_printer, item.device))
     return results
+
+
+def default_port_placeholder() -> str:
+    """Return a sensible platform-specific fallback serial port name."""
+    if sys.platform.startswith("win"):
+        return "COM3"
+    if sys.platform == "darwin":
+        return "/dev/cu.usbserial"
+    return "/dev/ttyUSB0"

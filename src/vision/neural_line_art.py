@@ -8,15 +8,21 @@ import urllib.request
 import cv2
 import numpy as np
 
-MODEL_URL  = "https://huggingface.co/rocca/informative-drawings-line-art-onnx/resolve/main/model.onnx"
-MODEL_DIR  = Path(__file__).resolve().parents[2] / "models"
-MODEL_PATH = MODEL_DIR / "informative_drawings_line_art.onnx"
+from src.core.paths import get_models_dir, resource_path
+
+MODEL_FILENAME = "informative_drawings_line_art.onnx"
+MODEL_URL      = "https://huggingface.co/rocca/informative-drawings-line-art-onnx/resolve/main/model.onnx"
+MODEL_DIR      = get_models_dir()
+MODEL_PATH     = MODEL_DIR / MODEL_FILENAME
 
 _SESSION = None
 
 
 def ensure_model_downloaded(timeout_sec: float = 25.0) -> Optional[Path]:
-    """Download the 16 MB Informative Drawings ONNX model once if missing."""
+    """Return bundled/cached Informative Drawings ONNX model, downloading once if missing."""
+    bundled = resource_path(f"models/{MODEL_FILENAME}")
+    if bundled.is_file() and bundled.stat().st_size > 1_000_000:
+        return bundled
     if MODEL_PATH.is_file() and MODEL_PATH.stat().st_size > 1_000_000:
         return MODEL_PATH
 

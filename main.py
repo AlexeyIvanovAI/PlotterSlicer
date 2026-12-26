@@ -10,8 +10,10 @@ optionally loads an SVG or image path passed on the command line.
 import sys
 import traceback
 
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
+from src.core.paths import resource_path
 from src.ui.main_window import MainWindow
 
 
@@ -32,8 +34,19 @@ def _install_exception_hook(window: MainWindow) -> None:
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("PlotterSlicer")
+    if sys.platform.startswith("linux"):
+        app.setDesktopFileName("plotterslicer")
+
+    icon_path = resource_path("assets/icons/plotterslicer.png")
+    if icon_path.is_file():
+        icon = QIcon(str(icon_path))
+        app.setWindowIcon(icon)
+    else:
+        icon = QIcon()
 
     window = MainWindow()
+    if not icon.isNull():
+        window.setWindowIcon(icon)
     _install_exception_hook(window)
     window.show()
 

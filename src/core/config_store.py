@@ -5,10 +5,11 @@ import json
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
+from src.core.paths import get_user_config_path
 from src.core.presets import BUILTIN_PRESET_NAMES, get_builtin_presets
 from src.core.settings import PlotterSettings
 
-DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "user_config.json"
+DEFAULT_CONFIG_PATH = get_user_config_path()
 
 # Maps section -> {json_key: PlotterSettings_attr}
 SECTION_KEYS: Dict[str, Dict[str, str]] = {
