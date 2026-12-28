@@ -1,6 +1,7 @@
 # @author Alexey Ivanov
 """Built-in MS Paint-style raster editor dialog for pre-trace cleanup and recolouring."""
 
+import math
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -78,10 +79,15 @@ class PaintCanvas(QWidget):
         self._drag_start:  Optional[Tuple[int, int]] = None
         self._drag_cur:    Optional[Tuple[int, int]] = None
         self._selection:   Optional[Tuple[int, int, int, int]] = None
+        self._cached_pix:  Optional[QPixmap] = None
+        self._pix_dirty:   bool = True
 
         self.setMinimumSize(640, 480)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
+
+    def invalidate_image(self) -> None:
+        self._pix_dirty = True
 
     def set_tool(self, tool: str) -> None:
         self.tool = tool
@@ -133,6 +139,7 @@ class PaintCanvas(QWidget):
         ok = self.state.cut_rect(*self._selection, fill_rgb=(255, 255, 255))
         if ok:
             self._selection = None
+            self.invalidate_image()
             self.update()
         return ok
 
@@ -141,17 +148,20 @@ class PaintCanvas(QWidget):
         ok = self.state.crop_rect(*self._selection)
         if ok:
             self._selection = None
+            self.invalidate_image()
             self.fit_to_view()
         return ok
 
     def undo(self) -> None:
         if self.state.undo():
             self._selection = None
+            self.invalidate_image()
             self.update()
 
     def redo(self) -> None:
         if self.state.redo():
             self._selection = None
+            self.invalidate_image()
             self.update()
 
     def wheelEvent(self, event: QWheelEvent) -> None:
@@ -180,21 +190,50 @@ class PaintCanvas(QWidget):
             return
         if self.tool == "bucket":
             self.state.flood_fill(pt[0], pt[1], _hex_to_rgb(self.color_hex), self.tolerance)
+            self.invalidate_image()
             self.update()
             return
         if self.tool in ("brush", "eraser"):
             self.state.push_snapshot()
             col = (255, 255, 255) if self.tool == "eraser" else _hex_to_rgb(self.color_hex)
             self.state.draw_stroke(pt, pt, col, self.brush_size)
+            self._paint_cached_stroke(pt, pt, col)
             self._drawing     = True
             self._last_img_pt = pt
-            self.update()
+            self.update(self._dirty_widget_rect(pt, pt))
             return
 
         self._drawing    = True
         self._drag_start = pt
         self._drag_cur   = pt
         self.update()
+
+    def _paint_cached_stroke(
+        self, p0: Tuple[int, int], p1: Tuple[int, int], col: Tuple[int, int, int]
+    ) -> None:
+        if self._cached_pix is None or self._pix_dirty:
+            self._refresh_cached_pix()
+            return
+        p   = QPainter(self._cached_pix)
+        pen = QPen(QColor(*col), float(max(1, self.brush_size)), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        p.setPen(pen)
+        p.drawLine(p0[0], p0[1], p1[0], p1[1])
+        p.end()
+
+    def _dirty_widget_rect(self, p0: Tuple[int, int], p1: Tuple[int, int]):
+        pad = int(math.ceil((self.brush_size * 0.5 + 4.0) * self._zoom))
+        x0  = int(self._pan.x() + min(p0[0], p1[0]) * self._zoom) - pad
+        y0  = int(self._pan.y() + min(p0[1], p1[1]) * self._zoom) - pad
+        x1  = int(self._pan.x() + max(p0[0], p1[0]) * self._zoom) + pad
+        y1  = int(self._pan.y() + max(p0[1], p1[1]) * self._zoom) + pad
+        return QRectF(x0, y0, max(4, x1 - x0), max(4, y1 - y0)).toAlignedRect()
+
+    def _refresh_cached_pix(self) -> None:
+        rgb  = self.state.rgb
+        h, w = rgb.shape[:2]
+        qimg = QImage(rgb.data, w, h, w * 3, QImage.Format_RGB888)
+        self._cached_pix = QPixmap.fromImage(qimg)
+        self._pix_dirty  = False
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         pt = self._to_img(event.pos())
@@ -207,10 +246,12 @@ class PaintCanvas(QWidget):
         if not self._drawing:
             return
         if self.tool in ("brush", "eraser"):
-            col = (255, 255, 255) if self.tool == "eraser" else _hex_to_rgb(self.color_hex)
-            self.state.draw_stroke(self._last_img_pt, pt, col, self.brush_size)
+            col  = (255, 255, 255) if self.tool == "eraser" else _hex_to_rgb(self.color_hex)
+            prev = self._last_img_pt
+            self.state.draw_stroke(prev, pt, col, self.brush_size)
+            self._paint_cached_stroke(prev, pt, col)
             self._last_img_pt = pt
-            self.update()
+            self.update(self._dirty_widget_rect(prev, pt))
             return
         self._drag_cur = pt
         self.update()
@@ -222,7 +263,11 @@ class PaintCanvas(QWidget):
         if not self._drawing:
             return
         self._drawing = False
-        if self.tool in ("brush", "eraser") or self._drag_start is None or self._drag_cur is None:
+        if self.tool in ("brush", "eraser"):
+            self.invalidate_image()
+            self.update()
+            return
+        if self._drag_start is None or self._drag_cur is None:
             return
 
         p0, p1 = self._drag_start, self._drag_cur
@@ -233,6 +278,7 @@ class PaintCanvas(QWidget):
             self.update()
             return
         self.state.draw_shape(self.tool, p0, p1, _hex_to_rgb(self.color_hex), self.brush_size, self.fill_shape)
+        self.invalidate_image()
         self.update()
 
     def _paint_overlay(self, painter: QPainter) -> None:
@@ -257,14 +303,14 @@ class PaintCanvas(QWidget):
             painter.drawRect(rect)
 
     def paintEvent(self, _event: QPaintEvent) -> None:
+        if self._cached_pix is None or self._pix_dirty:
+            self._refresh_cached_pix()
+
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor("#181B20"))
-
-        rgb  = self.state.rgb
-        h, w = rgb.shape[:2]
-        qimg = QImage(rgb.data, w, h, w * 3, QImage.Format_RGB888)
+        w, h = self._cached_pix.width(), self._cached_pix.height()
         dst  = QRectF(self._pan.x(), self._pan.y(), w * self._zoom, h * self._zoom)
-        painter.drawImage(dst, qimg)
+        painter.drawPixmap(dst, self._cached_pix, QRectF(0.0, 0.0, float(w), float(h)))
         painter.setPen(QPen(QColor("#64748B"), 1.0))
         painter.drawRect(dst)
         self._paint_overlay(painter)

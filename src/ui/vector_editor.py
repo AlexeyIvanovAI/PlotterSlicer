@@ -81,10 +81,15 @@ class VectorCanvas(QWidget):
         self._drag_cur:    Optional[Point2D]     = None
         self._cursor_vec:  Optional[Point2D]     = None
         self._erase_snap:  bool                  = False
+        self._cache_pix:   Optional[QPixmap]     = None
+        self._cache_key:   Optional[tuple]       = None
 
         self.setMinimumSize(680, 500)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
+
+    def invalidate_cache(self) -> None:
+        self._cache_key = None
 
     def _content_bounds(self) -> Tuple[float, float, float, float]:
         if self._ghost_rgb is not None:
@@ -145,11 +150,13 @@ class VectorCanvas(QWidget):
 
     def undo(self) -> None:
         if self.state.undo():
+            self.invalidate_cache()
             self.cancel_draft()
             self.layers_mutated.emit()
 
     def redo(self) -> None:
         if self.state.redo():
+            self.invalidate_cache()
             self.cancel_draft()
             self.layers_mutated.emit()
 
@@ -219,6 +226,7 @@ class VectorCanvas(QWidget):
             target = None if self.erase_all else self.active_layer
             if self.state.erase_at(pt, self.eraser_rad / max(0.2, self._zoom), target, snapshot=self._erase_snap):
                 self._erase_snap = False
+                self.invalidate_cache()
                 self.layers_mutated.emit()
             self.update()
             return
@@ -244,6 +252,7 @@ class VectorCanvas(QWidget):
             return
         self._drawing = False
         if self._commit_release():
+            self.invalidate_cache()
             self.layers_mutated.emit()
 
         self._draft_pts  = []
@@ -257,27 +266,30 @@ class VectorCanvas(QWidget):
         if not col.isValid(): col = QColor("#111111")
         col.setAlpha(alpha)
 
-        fill_col = QColor(col)
-        fill_col.setAlpha(int(alpha * 0.30))
-        painter.setBrush(QBrush(fill_col))
-        painter.setPen(QPen(col, 1.4 if is_active else 0.9))
+        if lyr.regions:
+            fill_col = QColor(col)
+            fill_col.setAlpha(int(alpha * 0.30))
+            painter.setBrush(QBrush(fill_col))
+            painter.setPen(QPen(col, 1.4 if is_active else 0.9))
+            reg_path = QPainterPath()
+            for reg in lyr.regions:
+                if len(reg.exterior) < 3: continue
+                reg_path.moveTo(self._to_scr(reg.exterior[0]))
+                for p in reg.exterior[1:]:
+                    reg_path.lineTo(self._to_scr(p))
+                reg_path.closeSubpath()
+            painter.drawPath(reg_path)
 
-        for reg in lyr.regions:
-            if len(reg.exterior) < 3: continue
-            path = QPainterPath(self._to_scr(reg.exterior[0]))
-            for p in reg.exterior[1:]:
-                path.lineTo(self._to_scr(p))
-            path.closeSubpath()
-            painter.drawPath(path)
-
-        painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(col, 1.8 if is_active else 1.1))
-        for poly in lyr.outlines:
-            if len(poly.points) < 2: continue
-            path = QPainterPath(self._to_scr(poly.points[0]))
-            for p in poly.points[1:]:
-                path.lineTo(self._to_scr(p))
-            painter.drawPath(path)
+        if lyr.outlines:
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(col, 1.8 if is_active else 1.1))
+            out_path = QPainterPath()
+            for poly in lyr.outlines:
+                if len(poly.points) < 2: continue
+                out_path.moveTo(self._to_scr(poly.points[0]))
+                for p in poly.points[1:]:
+                    out_path.lineTo(self._to_scr(p))
+            painter.drawPath(out_path)
 
     def _draw_draft(self, painter: QPainter) -> None:
         if self._draft_pts:
@@ -302,23 +314,37 @@ class VectorCanvas(QWidget):
             painter.setPen(QPen(QColor("#EF4444"), 1.5, Qt.DashLine))
             painter.drawEllipse(sc, self.eraser_rad, self.eraser_rad)
 
-    def paintEvent(self, _event: QPaintEvent) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.fillRect(self.rect(), QColor("#F8FAFC"))
-
+    def _rebuild_cache(self, key: tuple) -> None:
+        pix = QPixmap(max(1, self.width()), max(1, self.height()))
+        pix.fill(QColor("#F8FAFC"))
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.Antialiasing, True)
         if self._ghost_rgb is not None and self.ref_opacity > 0.01:
             h, w = self._ghost_rgb.shape[:2]
             qimg = QImage(self._ghost_rgb.data, w, h, w * 3, QImage.Format_RGB888)
-            painter.save()
-            painter.setOpacity(self.ref_opacity)
-            painter.drawImage(QRectF(self._pan.x(), self._pan.y(), w * self._zoom, h * self._zoom), qimg)
-            painter.restore()
-
+            p.save()
+            p.setOpacity(self.ref_opacity)
+            p.drawImage(QRectF(self._pan.x(), self._pan.y(), w * self._zoom, h * self._zoom), qimg)
+            p.restore()
         for idx, lyr in enumerate(self.state.layers):
             if lyr.enabled:
-                self._draw_layer(painter, lyr, idx == self.active_layer)
+                self._draw_layer(p, lyr, idx == self.active_layer)
+        p.end()
+        self._cache_pix = pix
+        self._cache_key = key
 
+    def paintEvent(self, _event: QPaintEvent) -> None:
+        key = (
+            self.width(), self.height(),
+            round(self._zoom, 5), round(self._pan.x(), 2), round(self._pan.y(), 2),
+            self.active_layer, self.dim_inactive, round(self.ref_opacity, 3),
+        )
+        if self._cache_pix is None or self._cache_key != key:
+            self._rebuild_cache(key)
+
+        painter = QPainter(self)
+        painter.drawPixmap(0, 0, self._cache_pix)
+        painter.setRenderHint(QPainter.Antialiasing, True)
         self._draw_draft(painter)
         painter.end()
 

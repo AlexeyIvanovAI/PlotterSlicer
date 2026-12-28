@@ -1,17 +1,20 @@
 # @author Alexey Ivanov
 """Threaded Marlin G-code streamer with ok-handshake, pause/resume, pen-swap, and E-stop."""
 
+import errno
 import os
 import re
 import socket
 import sys
 import threading
 import time
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 if sys.platform.startswith("linux"):
+    import fcntl
     import termios
 else:
+    fcntl   = None
     termios = None
 
 import serial
@@ -19,8 +22,28 @@ from PySide6.QtCore import QThread, Signal
 
 from src.core.gcode import MARKER_INITIAL_Z, MARKER_PEN_SWAP
 
-Z_DRAW_RE          = re.compile(r"^(G1\s+Z)([-+]?\d*\.?\d+)(.*)$")
-BRIDGE_SOCKET_PATH = "/tmp/plotter_bridge.sock"
+Z_DRAW_RE             = re.compile(r"^(G1\s+Z)([-+]?\d*\.?\d+)(.*)$")
+BRIDGE_SOCKET_PATH    = "/tmp/plotter_bridge.sock"
+PROGRESS_INTERVAL_SEC = 0.125  # throttle UI updates to ~8 Hz
+_TRANSIENT_ERRNOS     = {errno.EINTR, errno.EAGAIN, errno.EWOULDBLOCK}
+_RESET_PREFIXES       = ("echo:marlin", "echo:powerup", "grbl ")
+
+
+def is_reset_banner(reply: str) -> bool:
+    """Return True if reply looks like a Marlin/GRBL boot banner after an unexpected reset."""
+    low = reply.strip().lower()
+    if low in ("start", "grbl"):
+        return True
+    return any(low.startswith(p) for p in _RESET_PREFIXES)
+
+
+def _is_transient_os_error(exc: BaseException) -> bool:
+    """Return True for brief EINTR/EAGAIN/timeout spikes that are safe to retry."""
+    if isinstance(exc, (TimeoutError, InterruptedError, BlockingIOError, socket.timeout)):
+        return True
+    if isinstance(exc, serial.SerialTimeoutException):
+        return True
+    return isinstance(exc, OSError) and exc.errno in _TRANSIENT_ERRNOS
 
 
 class _BridgeTransport:
@@ -30,12 +53,20 @@ class _BridgeTransport:
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._sock.settimeout(timeout)
         self._sock.connect(sock_path)
-        self._buf  = b""
+        self._buf    = b""
         self.is_open = True
 
     def write(self, data: bytes) -> int:
-        self._sock.sendall(data)
-        return len(data)
+        for attempt in range(3):
+            try:
+                self._sock.sendall(data)
+                return len(data)
+            except OSError as exc:
+                if _is_transient_os_error(exc) and attempt < 2:
+                    time.sleep(0.01)
+                    continue
+                raise
+        return 0
 
     def flush(self) -> None:
         return
@@ -44,8 +75,12 @@ class _BridgeTransport:
         while b"\n" not in self._buf:
             try:
                 chunk = self._sock.recv(1024)
-            except socket.timeout:
+            except (socket.timeout, TimeoutError):
                 return b""
+            except OSError as exc:
+                if _is_transient_os_error(exc):
+                    return b""
+                raise
             if not chunk:
                 self.is_open = False
                 break
@@ -74,6 +109,7 @@ class GCodeStreamer(QThread):
     pen_swap_pause = Signal(str, str, float)     # hex_color, layer_name, current z_draw
     finished_ok = Signal()
     failed = Signal(str)
+    sd_detached = Signal(str)
 
     def __init__(
         self,
@@ -83,6 +119,11 @@ class GCodeStreamer(QThread):
         z_draw_mm: float,
         z_travel_mm: float,
         feed_z: int = 300,
+        checkpoint_mgr=None,
+        line_offset: int = 0,
+        preamble_len: int = 0,
+        mode: str = "usb_stream",
+        sd_filename: str = "PLOT01.GCO",
         parent=None,
     ):
         super().__init__(parent)
@@ -93,6 +134,11 @@ class GCodeStreamer(QThread):
         self.current_z_draw = z_draw_mm
         self.z_travel_mm = z_travel_mm
         self.feed_z = feed_z
+        self.checkpoint_mgr = checkpoint_mgr
+        self.line_offset = max(0, int(line_offset))
+        self.preamble_len = max(0, int(preamble_len))
+        self.mode = mode if mode in ("usb_stream", "sd_print") else "usb_stream"
+        self.sd_filename = sd_filename or "PLOT01.GCO"
 
         self._ser: Optional[serial.Serial] = None
         self._lock = threading.Lock()
@@ -102,13 +148,27 @@ class GCodeStreamer(QThread):
         self._modal_event.set()
         self._cancel_requested = False
         self._estop_requested = False
+        self._sd_pending_cmd: Optional[str] = None
+        self._sd_printing_started = False
 
     def request_pause(self) -> None:
+        if self.mode == "sd_print":
+            self._sd_pending_cmd = "pause"
+            self.state_changed.emit("paused")
+            self.log_message.emit("SD pause (M25) requested.")
+            return
         self._pause_event.clear()
+        if self.checkpoint_mgr is not None:
+            self.checkpoint_mgr.flush_now()
         self.state_changed.emit("paused")
         self.log_message.emit("Paused by user.")
 
     def request_resume(self) -> None:
+        if self.mode == "sd_print":
+            self._sd_pending_cmd = "resume"
+            self.state_changed.emit("running")
+            self.log_message.emit("SD resume (M24) requested.")
+            return
         self._pause_event.set()
         self.state_changed.emit("running")
         self.log_message.emit("Resumed.")
@@ -149,24 +209,47 @@ class GCodeStreamer(QThread):
         self._send_and_wait_ok("M400")
 
     def _read_reply(self) -> Optional[str]:
-        with self._lock:
-            if not self._ser or not self._ser.is_open:
-                return None
-            raw = self._ser.readline()
+        try:
+            with self._lock:
+                if not self._ser or not self._ser.is_open:
+                    return None
+                raw = self._ser.readline()
+        except (serial.SerialException, TimeoutError, OSError) as exc:
+            if _is_transient_os_error(exc):
+                return ""
+            self.log_message.emit(f"Serial read error: {exc}")
+            return None
         if not raw:
             return ""
         return raw.decode("ascii", errors="ignore").strip()
+
+    def _write_once(self, payload: bytes) -> bool:
+        with self._lock:
+            if not self._ser or not self._ser.is_open:
+                return False
+            self._ser.write(payload)
+            self._ser.flush()
+        return True
+
+    def _write_command(self, clean_cmd: str) -> bool:
+        payload = (clean_cmd + "\n").encode("ascii")
+        for attempt in range(3):
+            try:
+                return self._write_once(payload)
+            except (serial.SerialException, TimeoutError, OSError) as exc:
+                if _is_transient_os_error(exc) and attempt < 2:
+                    time.sleep(0.02)
+                    continue
+                self.log_message.emit(f"Serial write error on '{clean_cmd}': {exc}")
+                return False
+        return False
 
     def _send_and_wait_ok(self, cmd: str, wait_timeout: float = 25.0) -> bool:
         clean_cmd = cmd.strip()
         if not clean_cmd:
             return True
-
-        with self._lock:
-            if not self._ser or not self._ser.is_open:
-                return False
-            self._ser.write((clean_cmd + "\n").encode("ascii"))
-            self._ser.flush()
+        if not self._write_command(clean_cmd):
+            return False
 
         deadline = time.monotonic() + wait_timeout
         while not self._estop_requested:
@@ -188,10 +271,51 @@ class GCodeStreamer(QThread):
             if "busy" in low:
                 deadline = time.monotonic() + wait_timeout
                 continue
+            if is_reset_banner(reply):
+                self.log_message.emit(f"Printer reset detected mid-plot ('{reply}') while waiting for: {clean_cmd}")
+                return False
             if low.startswith("error") or low.startswith("!!"):
                 self.log_message.emit(f"Printer error on '{clean_cmd}': {reply}")
                 return False
         return False
+
+    def _send_and_collect(self, cmd: str, wait_timeout: float = 8.0) -> Tuple[bool, List[str]]:
+        """Send one command, log raw Marlin replies, and return (got_ok, reply_lines)."""
+        clean_cmd = cmd.strip()
+        if not clean_cmd:
+            return True, []
+        if not self._write_command(clean_cmd):
+            return False, []
+
+        replies: List[str] = []
+        deadline = time.monotonic() + wait_timeout
+        while not self._estop_requested:
+            if self._cancel_requested:
+                return False, replies
+            reply = self._read_reply()
+            if reply is None:
+                self.log_message.emit(f"Serial closed while waiting for ok on: {clean_cmd}")
+                return False, replies
+            if not reply:
+                if time.monotonic() >= deadline:
+                    self.log_message.emit(f"Timeout ({wait_timeout:.0f}s) waiting for ok on: {clean_cmd}")
+                    return False, replies
+                continue
+
+            self.log_message.emit(f"[{clean_cmd}] <- {reply}")
+            replies.append(reply)
+            low = reply.lower()
+            if low.startswith("ok"):
+                return True, replies
+            if "busy" in low:
+                deadline = time.monotonic() + wait_timeout
+                continue
+            if is_reset_banner(reply):
+                self.log_message.emit(f"Printer reset detected ('{reply}') while waiting for: {clean_cmd}")
+                return False, replies
+            if low.startswith("error") or low.startswith("!!"):
+                return False, replies
+        return False, replies
 
     def _rewrite_z_draw_if_adjusted(self, line: str) -> str:
         if abs(self.current_z_draw - self.original_z_draw) < 1e-4:
@@ -245,11 +369,15 @@ class GCodeStreamer(QThread):
         return self._send_and_wait_ok(cmd)
 
     @staticmethod
-    def _disable_hupcl(ser: serial.Serial) -> None:
-        if termios is None:
+    def _disable_hupcl(ser: Optional[serial.Serial], port: str = "", log_fn=None) -> None:
+        if ser is None or termios is None:
             return
         try:
-            fd       = ser.fileno()
+            fd = ser.fileno()
+            if fcntl is not None and hasattr(termios, "TIOCEXCL"):
+                fcntl.ioctl(fd, termios.TIOCEXCL)
+                if log_fn is not None and port:
+                    log_fn(f"Exclusive lock (TIOCEXCL) acquired on {port}")
             attrs    = termios.tcgetattr(fd)
             attrs[2] = attrs[2] & ~termios.HUPCL
             termios.tcsetattr(fd, termios.TCSANOW, attrs)
@@ -257,19 +385,20 @@ class GCodeStreamer(QThread):
             pass
 
     def _open_serial(self) -> serial.Serial:
-        """Open serial without asserting DTR/RTS or hardware/software flow control."""
-        ser          = serial.Serial()
-        ser.port     = self.port
-        ser.baudrate = self.baud_rate
-        ser.timeout  = 0.4
-        ser.xonxoff  = False
-        ser.rtscts   = False
-        ser.dsrdtr   = False
-        ser.dtr      = False
-        ser.rts      = False
+        """Open serial with exclusive=True, TIOCEXCL lock, and no DTR/RTS/flow control."""
+        ser           = serial.Serial()
+        ser.port      = self.port
+        ser.baudrate  = self.baud_rate
+        ser.timeout   = 0.4
+        ser.xonxoff   = False
+        ser.rtscts    = False
+        ser.dsrdtr    = False
+        ser.exclusive = True
+        ser.dtr       = False
+        ser.rts       = False
         ser.open()
 
-        self._disable_hupcl(ser)
+        self._disable_hupcl(ser, self.port, self.log_message.emit)
         ser.dtr = False
         ser.rts = False
         return ser
@@ -300,6 +429,20 @@ class GCodeStreamer(QThread):
                 break
         return True
 
+    def _drain_pending_input(self) -> None:
+        """Drain any unread bytes already buffered by the OS serial driver."""
+        if self._ser is None:
+            return
+        waiting = getattr(self._ser, "in_waiting", 0)
+        if not isinstance(waiting, int) or waiting <= 0:
+            return
+        for _ in range(64):
+            waiting = getattr(self._ser, "in_waiting", 0)
+            if not isinstance(waiting, int) or waiting <= 0:
+                break
+            if self._read_reply() is None:
+                break
+
     def _wait_for_printer_ready(self, via_bridge: bool = False) -> bool:
         """Drain Marlin boot banner (direct open only) and verify live M115 -> ok handshake."""
         if not via_bridge and not self._drain_boot_banner():
@@ -308,7 +451,9 @@ class GCodeStreamer(QThread):
         for attempt in range(1, 4):
             if self._cancel_requested or self._estop_requested:
                 return False
-            if self._send_and_wait_ok("M115", wait_timeout=2.5):
+            self._drain_pending_input()
+            if self._send_and_wait_ok("M115", wait_timeout=5.0):
+                self._drain_pending_input()
                 return True
             self.log_message.emit(f"Handshake attempt {attempt}/3 did not get 'ok'; retrying...")
         return False
@@ -323,8 +468,200 @@ class GCodeStreamer(QThread):
                     pass
             self._ser = None
 
+    def _maybe_emit_progress(self, idx: int, total: int, last_t: float) -> float:
+        now = time.monotonic()
+        if idx == 1 or idx == total or (now - last_t) >= PROGRESS_INTERVAL_SEC:
+            self.progress_changed.emit(idx, total)
+            return now
+        return last_t
+
+    def _record_line_ack(self, idx0: int, raw_line: str) -> None:
+        if self.checkpoint_mgr is None or idx0 < self.preamble_len:
+            return
+        orig_idx = self.line_offset + (idx0 - self.preamble_len)
+        self.checkpoint_mgr.record_ack(orig_idx, raw_line)
+
+    def _stream_lines(self) -> bool:
+        total           = len(self.gcode_lines)
+        last_progress_t = 0.0
+        for idx0, raw_line in enumerate(self.gcode_lines):
+            if self._cancel_requested:
+                return True
+            if not self._process_line(raw_line):
+                return self._cancel_requested or self._estop_requested
+            self._record_line_ack(idx0, raw_line)
+            last_progress_t = self._maybe_emit_progress(idx0 + 1, total, last_progress_t)
+        return True
+
+    def _finalize_stream(self, stream_ok: bool) -> None:
+        if self._cancel_requested and not self._estop_requested:
+            self._send_and_wait_ok(f"G1 Z{self.z_travel_mm:.2f} F{self.feed_z}")
+            if self.checkpoint_mgr is not None:
+                self.checkpoint_mgr.mark_interrupted("Cancelled by user.")
+            self.log_message.emit("Plot cancelled and pen lifted.")
+            self.state_changed.emit("idle")
+            return
+        if self._estop_requested:
+            if self.checkpoint_mgr is not None:
+                self.checkpoint_mgr.mark_interrupted("Emergency stop (M112).")
+            self.state_changed.emit("error")
+            return
+        if not stream_ok:
+            msg = "Serial communication failed during plot."
+            if self.checkpoint_mgr is not None:
+                self.checkpoint_mgr.mark_interrupted(msg)
+            self.state_changed.emit("error")
+            self.failed.emit(msg)
+            return
+        if self.checkpoint_mgr is not None:
+            self.checkpoint_mgr.mark_completed()
+        self.log_message.emit("Plot finished.")
+        self.state_changed.emit("finished")
+        self.finished_ok.emit()
+
+    def _query_m27_status(self) -> Optional[str]:
+        if not self._write_command("M27"):
+            return None
+        deadline = time.monotonic() + 4.0
+        status_line = ""
+        while not self._estop_requested and time.monotonic() < deadline:
+            reply = self._read_reply()
+            if reply is None:
+                return None
+            if not reply:
+                continue
+            low = reply.lower()
+            if "sd printing byte" in low or "not sd printing" in low:
+                status_line = reply
+            if low.startswith("ok"):
+                return status_line or "ok"
+        return status_line or "ok"
+
+    def _service_sd_pending_cmd(self) -> None:
+        cmd = self._sd_pending_cmd
+        if not cmd:
+            return
+        self._sd_pending_cmd = None
+        if cmd == "pause":
+            self._send_and_wait_ok("M25", wait_timeout=6.0)
+            self._send_and_wait_ok(f"G1 Z{self.z_travel_mm:.2f} F{self.feed_z}", wait_timeout=6.0)
+        elif cmd == "resume":
+            self._send_and_wait_ok("M24", wait_timeout=6.0)
+
+    def _cancel_sd_print(self) -> None:
+        if not self._send_and_wait_ok("M524", wait_timeout=5.0):
+            self._send_and_wait_ok("M25", wait_timeout=5.0)
+        self._send_and_wait_ok(f"G1 Z{self.z_travel_mm:.2f} F{self.feed_z}", wait_timeout=6.0)
+        self.log_message.emit("SD print cancelled and pen lifted.")
+        self.state_changed.emit("idle")
+
+    def _init_sd_card(self) -> None:
+        ok, replies = self._send_and_collect("M21", wait_timeout=8.0)
+        joined = "\n".join(replies).lower()
+        if "volume.init failed" in joined:
+            raise RuntimeError("SD card volume init failed - check MBR/FAT32 format and reseat card")
+        failed_markers = ("sd init fail", "no sd card", "card init fail", "error")
+        if not ok or any(marker in joined for marker in failed_markers):
+            raise RuntimeError(
+                "SD card not detected by printer - insert card into mainboard slot and power-cycle printer"
+            )
+
+    def _open_sd_file_for_write(self) -> None:
+        cmd = f"M28 {self.sd_filename}"
+        ok, replies = self._send_and_collect(cmd, wait_timeout=8.0)
+        joined = "\n".join(replies).lower()
+        has_confirm = ("writing to file:" in joined) or ("now fresh file:" in joined)
+        has_fail = ("open failed" in joined) or ("error" in joined)
+        if not ok or has_fail or not has_confirm:
+            raise RuntimeError(
+                f"Could not open SD file for writing ({cmd}): printer did not confirm 'Writing to file:'."
+            )
+
+    def _close_sd_file_after_write(self) -> None:
+        ok, replies = self._send_and_collect("M29", wait_timeout=10.0)
+        joined = "\n".join(replies).lower()
+        if not ok or ("done saving file" not in joined):
+            raise RuntimeError(f"Failed closing SD file (M29 did not confirm 'Done saving file.'): {replies}")
+
+    def _select_sd_file(self) -> None:
+        cmd = f"M23 {self.sd_filename}"
+        ok, replies = self._send_and_collect(cmd, wait_timeout=8.0)
+        joined = "\n".join(replies).lower()
+        has_confirm = "file opened:" in joined
+        has_fail = ("open failed" in joined) or ("file not found" in joined) or ("error" in joined)
+        if not ok or has_fail or not has_confirm:
+            raise RuntimeError(f"Failed selecting SD file ({cmd} did not confirm 'File opened.'): {replies}")
+
+    def _upload_to_sd(self) -> bool:
+        from src.hardware.sd_card import format_marlin_checksum_line, prepare_sd_upload_lines
+
+        lines = prepare_sd_upload_lines(self.gcode_lines)
+        self._init_sd_card()
+        self._open_sd_file_for_write()
+
+        total = len(lines)
+        last_t = 0.0
+        self.log_message.emit(f"Uploading {total} lines to SD as {self.sd_filename}...")
+        if not self._send_and_wait_ok(format_marlin_checksum_line(0, "M110 N0"), wait_timeout=8.0):
+            return False
+        for idx, cmd in enumerate(lines, start=1):
+            if self._cancel_requested or self._estop_requested:
+                self._send_and_collect("M29", wait_timeout=8.0)
+                return False
+            if not self._send_and_wait_ok(format_marlin_checksum_line(idx, cmd), wait_timeout=10.0):
+                return False
+            last_t = self._maybe_emit_progress(idx, total, last_t)
+
+        self._close_sd_file_after_write()
+        return True
+
+    def _poll_sd_print(self) -> None:
+        from src.hardware.sd_card import parse_m27_progress
+
+        while not self._cancel_requested and not self._estop_requested:
+            self._service_sd_pending_cmd()
+            status = self._query_m27_status()
+            if status is None:
+                msg = "USB disconnected - SD print is still running on the printer"
+                self.log_message.emit(msg)
+                self.state_changed.emit("idle")
+                self.sd_detached.emit(msg)
+                return
+            prog = parse_m27_progress(status)
+            if prog is not None and prog[1] > 0:
+                self.progress_changed.emit(prog[0], prog[1])
+            elif "not sd printing" in status.lower():
+                self.log_message.emit("SD print finished.")
+                self.state_changed.emit("finished")
+                self.finished_ok.emit()
+                return
+            for _ in range(15):
+                if self._cancel_requested or self._estop_requested or self._sd_pending_cmd:
+                    break
+                time.sleep(0.2)
+
+        if self._cancel_requested and not self._estop_requested:
+            self._cancel_sd_print()
+        elif self._estop_requested:
+            self.state_changed.emit("error")
+
+    def _run_sd_print(self) -> None:
+        if not self._upload_to_sd():
+            if self._cancel_requested and not self._estop_requested:
+                self.log_message.emit("SD upload cancelled.")
+                self.state_changed.emit("idle")
+            return
+        self._select_sd_file()
+        ok, replies = self._send_and_collect("M24", wait_timeout=8.0)
+        if not ok:
+            raise RuntimeError(f"Failed starting SD print (M24): {replies}")
+        self._sd_printing_started = True
+        self.log_message.emit(
+            f"SD print started ({self.sd_filename}). Safe to unplug USB or launch other apps."
+        )
+        self._poll_sd_print()
+
     def run(self) -> None:
-        total = len(self.gcode_lines)
         self.state_changed.emit("running")
         self.log_message.emit(f"Connecting to {self.port} @ {self.baud_rate}...")
 
@@ -332,25 +669,21 @@ class GCodeStreamer(QThread):
             self._ser, via_bridge = self._open_transport()
             if not self._wait_for_printer_ready(via_bridge=via_bridge):
                 raise RuntimeError("Printer did not respond to M115 startup handshake.")
-            self.log_message.emit("Connected (M115 ok). Starting plot...")
-
-            for idx, raw_line in enumerate(self.gcode_lines, start=1):
-                if self._cancel_requested: break
-                if not self._process_line(raw_line): break
-                self.progress_changed.emit(idx, total)
-
-            if self._cancel_requested and not self._estop_requested:
-                self._send_and_wait_ok(f"G1 Z{self.z_travel_mm:.2f} F{self.feed_z}")
-                self.log_message.emit("Plot cancelled and pen lifted.")
-                self.state_changed.emit("idle")
-            elif self._estop_requested:
-                self.state_changed.emit("error")
+            if self.mode == "sd_print":
+                self._run_sd_print()
             else:
-                self.log_message.emit("Plot finished.")
-                self.state_changed.emit("finished")
-                self.finished_ok.emit()
-
+                self.log_message.emit("Connected (M115 ok). Starting plot...")
+                stream_ok = self._stream_lines()
+                self._finalize_stream(stream_ok)
         except Exception as exc:
+            if self.mode == "sd_print" and self._sd_printing_started:
+                msg = "USB disconnected - SD print is still running on the printer"
+                self.log_message.emit(msg)
+                self.state_changed.emit("idle")
+                self.sd_detached.emit(msg)
+                return
+            if self.checkpoint_mgr is not None and self.mode == "usb_stream":
+                self.checkpoint_mgr.mark_interrupted(str(exc))
             self.log_message.emit(f"Serial error: {exc}")
             self.state_changed.emit("error")
             self.failed.emit(str(exc))

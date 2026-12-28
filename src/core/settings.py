@@ -92,7 +92,26 @@ class PlotterSettings:
     auto_luminance_density:  bool  = False
     force_solid_blacks:      bool  = False
     black_fill_cutoff:       int   = 55
+    ink_protect_margin_px:   int   = 0
     plot_region_numbers:     bool  = False
+
+    # Flow-field painterly stroke pass
+    pass_flow_field_strokes: bool  = False
+    flow_stroke_length_px:   int   = 18
+    flow_smoothness:         float = 4.0
+    flow_density_threshold:  float = 0.25
+
+    # Original plotter-art passes (wave scanlines, spiral halftone, topo contours)
+    pass_wave_scanlines:  bool  = False
+    wave_spacing_px:      int   = 8
+    wave_amplitude_px:    float = 3.5
+    wave_edge_lock:       float = 0.6
+    pass_spiral_halftone: bool  = False
+    spiral_spacing_px:    float = 6.0
+    spiral_amplitude_px:  float = 2.8
+    pass_topo_contours:   bool  = False
+    topo_levels:          int   = 8
+    topo_smoothness:      float = 3.0
 
     # Raster-to-vector tracing parameters (PNG / JPEG)
     vectorize_mode:           str   = VECTORIZE_LINE_AND_COLOR

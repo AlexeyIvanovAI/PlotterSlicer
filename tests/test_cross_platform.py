@@ -56,6 +56,56 @@ class TestCrossPlatformPathsAndIcons(unittest.TestCase):
         self.assertTrue(kwargs.get("check"))
         self.assertTrue(kwargs.get("capture_output"))
 
+    def test_open_serial_sets_exclusive_and_tiocexcl(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        fake_ser = MagicMock()
+        fake_ser.fileno.return_value = 42
+        fake_termios = SimpleNamespace(
+            TIOCEXCL=0x540C,
+            HUPCL=0x0400,
+            TCSANOW=0,
+            error=OSError,
+            tcgetattr=MagicMock(return_value=[0, 0, 0x0400, 0, 0, 0, []]),
+            tcsetattr=MagicMock(),
+        )
+        fake_fcntl = SimpleNamespace(ioctl=MagicMock())
+
+        gs = streamer.GCodeStreamer("/dev/ttyUSB0", 115200, ["G28"], 1.4, 4.0)
+        with patch.object(streamer.serial, "Serial", return_value=fake_ser), \
+             patch.object(streamer, "termios", fake_termios), \
+             patch.object(streamer, "fcntl", fake_fcntl):
+            opened = gs._open_serial()
+
+        self.assertIs(opened, fake_ser)
+        self.assertTrue(fake_ser.exclusive)
+        fake_ser.open.assert_called_once()
+        fake_fcntl.ioctl.assert_called_once_with(42, 0x540C)
+        fake_termios.tcsetattr.assert_called_once()
+        saved_attrs = fake_termios.tcsetattr.call_args[0][2]
+        self.assertEqual(saved_attrs[2] & 0x0400, 0)
+
+    def test_reset_banner_detection_aborts_wait(self) -> None:
+        from unittest.mock import MagicMock
+
+        for msg in ("start", "echo:Marlin 2.0", "echo:PowerUp", "Grbl 1.1h"):
+            self.assertTrue(streamer.is_reset_banner(msg))
+        self.assertFalse(streamer.is_reset_banner("ok"))
+        self.assertFalse(streamer.is_reset_banner("echo:busy: processing"))
+
+        gs = streamer.GCodeStreamer("/dev/ttyUSB0", 115200, ["G1 X10 Y10"], 1.4, 4.0)
+        fake_ser = MagicMock()
+        fake_ser.is_open = True
+        fake_ser.readline.return_value = b"start\n"
+        gs._ser = fake_ser
+        logs = []
+        gs.log_message.connect(logs.append)
+
+        ok = gs._send_and_wait_ok("G1 X10 Y10", wait_timeout=5.0)
+        self.assertFalse(ok)
+        self.assertTrue(any("Printer reset detected mid-plot" in m for m in logs))
+
 
 if __name__ == "__main__":
     unittest.main()

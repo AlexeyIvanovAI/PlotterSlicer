@@ -105,6 +105,21 @@ def _build_cbn_label_layer(color_layers: List[ColourLayer], mask_shape: Tuple[in
     )
 
 
+def _build_engrave_exclude_mask(
+    black_mask: Optional[np.ndarray],
+    ink_mask: Optional[np.ndarray],
+    margin_px: int,
+) -> Optional[np.ndarray]:
+    """Combine Deep Blacks mask with a dilated ink halo when ink_protect_margin_px > 0."""
+    out = black_mask
+    if margin_px > 0 and ink_mask is not None and int(ink_mask.sum()) > 0:
+        m = max(1, min(12, int(margin_px)))
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * m + 1, 2 * m + 1))
+        halo = cv2.dilate(ink_mask, k)
+        out = _merge_mask(out, halo)
+    return out
+
+
 def trace_raster_image(
     image_path: str,
     settings: PlotterSettings,
@@ -120,6 +135,10 @@ def trace_raster_image(
         bool(settings.pass_neural_ink),
         bool(settings.pass_opencv_ink),
         bool(settings.pass_brightness_shadows),
+        bool(settings.pass_flow_field_strokes),
+        bool(settings.pass_wave_scanlines),
+        bool(settings.pass_spiral_halftone),
+        bool(settings.pass_topo_contours),
         bool(settings.pass_photo_engraving),
         bool(settings.force_solid_blacks),
         bool(settings.pass_color_regions or settings.pass_cbn_labels),
@@ -155,6 +174,22 @@ def trace_raster_image(
         ink_mask = _merge_mask(ink_mask, mask)
         done += 1
 
+    art_passes = [
+        (settings.pass_flow_field_strokes, "Flow-Field Strokes", "src.vision.flow_field_strokes", "extract_flow_field_strokes_layer"),
+        (settings.pass_wave_scanlines,     "Wave Scanlines",     "src.vision.wave_scanlines",     "extract_wave_scanlines_layer"),
+        (settings.pass_spiral_halftone,    "Spiral Halftone",    "src.vision.spiral_halftone",    "extract_spiral_halftone_layer"),
+        (settings.pass_topo_contours,      "Topo Contours",      "src.vision.topo_contours",      "extract_topo_contours_layer"),
+    ]
+    for enabled, label, mod_name, fn_name in art_passes:
+        if not enabled: continue
+        pct = int(10 + done * step_span)
+        _emit(progress_cb, pct, f"Tracing: {label} ({pct}%)")
+        mod = __import__(mod_name, fromlist=[fn_name])
+        lyr = getattr(mod, fn_name)(rgb, settings)
+        if lyr.outlines:
+            ink_layers.append(lyr)
+        done += 1
+
     black_mask: Optional[np.ndarray] = None
     black_lyr:  Optional[ColourLayer] = None
     if settings.force_solid_blacks:
@@ -168,7 +203,8 @@ def trace_raster_image(
         from src.vision.photo_engraving import extract_photo_engraving_layers
         pct = int(10 + done * step_span)
         _emit(progress_cb, pct, f"Tracing: Photo Engraving ({pct}%)")
-        color_layers.extend(extract_photo_engraving_layers(rgb, settings, exclude_mask=black_mask))
+        engrave_exclude = _build_engrave_exclude_mask(black_mask, ink_mask, settings.ink_protect_margin_px)
+        color_layers.extend(extract_photo_engraving_layers(rgb, settings, exclude_mask=engrave_exclude))
         done += 1
 
     if settings.pass_color_regions or settings.pass_cbn_labels:

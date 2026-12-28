@@ -3,6 +3,7 @@
 
 from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QGroupBox,
     QHBoxLayout,
@@ -21,11 +22,13 @@ from src.hardware.port_detector import default_port_placeholder, detect_serial_p
 class PrinterPanel(QWidget):
     """Right-hand panel for serial port selection, streaming controls, and status log."""
 
-    start_requested = Signal(str, int)    # port, baud_rate
-    pause_requested = Signal()
-    resume_requested = Signal()
-    cancel_requested = Signal()
-    estop_requested = Signal()
+    start_requested              = Signal(str, int)        # port, baud_rate
+    sd_print_requested           = Signal(str, int)        # port, baud_rate
+    resume_interrupted_requested = Signal(str, int, bool)  # port, baud_rate, confirm_z
+    pause_requested              = Signal()
+    resume_requested             = Signal()
+    cancel_requested             = Signal()
+    estop_requested              = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -64,12 +67,31 @@ class PrinterPanel(QWidget):
         ctrl_box = QGroupBox("Plot Execution")
         ctrl_layout = QVBoxLayout(ctrl_box)
 
-        self.btn_start = QPushButton("Start Plot")
+        self.btn_start = QPushButton("Start Plot (USB)")
         self.btn_start.setStyleSheet(
             "background-color: #1F7A4C; color: white; font-weight: bold; padding: 8px;"
         )
         self.btn_start.clicked.connect(self._on_start)
         ctrl_layout.addWidget(self.btn_start)
+
+        self.btn_sd_print = QPushButton("Upload to SD & Print")
+        self.btn_sd_print.setStyleSheet(
+            "background-color: #1D4ED8; color: white; font-weight: bold; padding: 7px;"
+        )
+        self.btn_sd_print.clicked.connect(self._on_sd_print)
+        ctrl_layout.addWidget(self.btn_sd_print)
+
+        self.btn_resume_job = QPushButton("Resume Interrupted Plot")
+        self.btn_resume_job.setStyleSheet(
+            "background-color: #B45309; color: white; font-weight: bold; padding: 6px;"
+        )
+        self.btn_resume_job.setVisible(False)
+        self.btn_resume_job.clicked.connect(self._on_resume_interrupted)
+        ctrl_layout.addWidget(self.btn_resume_job)
+
+        self.chk_confirm_z = QCheckBox("Re-confirm Z height on resume")
+        self.chk_confirm_z.setVisible(False)
+        ctrl_layout.addWidget(self.chk_confirm_z)
 
         mid_row = QHBoxLayout()
         self.btn_pause = QPushButton("Pause")
@@ -128,6 +150,8 @@ class PrinterPanel(QWidget):
         self.est_label.setText(f"Est. Time: {format_duration(self._est_total_sec)}")
 
     def refresh_ports(self) -> None:
+        if self._active_state in ("running", "paused"):
+            return
         current = self.selected_port()
         self.port_combo.clear()
         ports = detect_serial_ports()
@@ -172,6 +196,7 @@ class PrinterPanel(QWidget):
         self._active_state = state
 
         self.btn_start.setEnabled(not running)
+        self.btn_sd_print.setEnabled(not running)
         self.btn_pause.setEnabled(running)
         self.btn_pause.setText("Resume" if self._is_paused else "Pause")
         self.btn_cancel.setEnabled(running)
@@ -219,6 +244,33 @@ class PrinterPanel(QWidget):
         self.progress.setValue(0)
         self._refresh_timer_label()
         self.start_requested.emit(port, baud)
+
+    def _on_sd_print(self) -> None:
+        port = self.selected_port()
+        baud = self.selected_baud()
+        if not port:
+            self.append_log("No serial port selected.")
+            return
+        self._elapsed_sec   = 0
+        self._progress_frac = 0.0
+        self.progress.setValue(0)
+        self._refresh_timer_label()
+        self.sd_print_requested.emit(port, baud)
+
+    def set_resumable_checkpoint(self, checkpoint) -> None:
+        has_cp = checkpoint is not None
+        self.btn_resume_job.setVisible(has_cp)
+        self.chk_confirm_z.setVisible(has_cp)
+        if has_cp:
+            self.btn_resume_job.setText(f"Resume Plot ({checkpoint.percent_complete:.1f}%)")
+
+    def _on_resume_interrupted(self) -> None:
+        port = self.selected_port()
+        baud = self.selected_baud()
+        if not port:
+            self.append_log("No serial port selected.")
+            return
+        self.resume_interrupted_requested.emit(port, baud, self.chk_confirm_z.isChecked())
 
     def _on_pause_resume(self) -> None:
         if self._is_paused:

@@ -51,8 +51,10 @@ class BedCanvas(QGraphicsView):
         self._show_travel    = False
         self._show_hatches   = True
         self._prepare_mode   = True
-        self._total_segments = 0
-        self._gl_enabled     = False
+        self._total_segments  = 0
+        self._gl_enabled      = False
+        self._desired_opengl  = False
+        self._plotting_active = False
         self._cached_pixmap: Optional[QPixmap] = None
         self._pixmap_key:    Optional[tuple]   = None
         self._aa_timer       = QTimer(self)
@@ -77,11 +79,26 @@ class BedCanvas(QGraphicsView):
         self._orig_art_rect:  Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
         self._orig_bnd_rect:  Tuple[float, float, float, float] = (25.0, 25.0, 150.0, 150.0)
 
+    def set_plotting_active(self, active: bool) -> None:
+        """Use software viewport while plotting to avoid GL context-loss crashes."""
+        active = bool(active)
+        if active == self._plotting_active:
+            return
+        self._plotting_active = active
+        if active:
+            if self._gl_enabled:
+                self.setViewport(QWidget())
+                self._gl_enabled = False
+            return
+        self.set_opengl_enabled(self._desired_opengl)
+
     def set_opengl_enabled(self, enabled: bool) -> None:
         """Enable optional QOpenGLWidget GPU viewport with safe software fallback."""
-        if enabled == self._gl_enabled:
+        self._desired_opengl = bool(enabled)
+        target = self._desired_opengl and not self._plotting_active
+        if target == self._gl_enabled:
             return
-        if not enabled:
+        if not target:
             self.setViewport(QWidget())
             self._gl_enabled = False
             return

@@ -1,6 +1,7 @@
 # @author Alexey Ivanov
 """OrcaSlicer-style left sidebar with Global and Objects tabs, Bed Scaling, and ProgressButton."""
 
+from pathlib import Path
 from typing import List, Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -9,6 +10,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -19,7 +21,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
-    QSlider,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -28,12 +29,14 @@ from PySide6.QtWidgets import (
 
 from src.core.config_store import (
     delete_tracing_preset,
+    export_tracing_preset_file,
+    import_tracing_preset_file,
     is_builtin_preset,
     load_tracing_presets,
     save_tracing_preset,
 )
 from src.core.plate import BedObject
-from src.core.presets import apply_preset_dict, extract_preset_dict
+from src.core.presets import apply_preset_dict, extract_layer_states, extract_preset_dict
 from src.core.settings import (
     CBN_MODE_COLOURING_PAGE,
     CBN_MODE_MULTI_PEN,
@@ -48,6 +51,7 @@ from src.core.settings import (
 from src.slicer.gcode_dialects import DEFAULT_DIALECT_REGISTRY
 from src.slicer.patterns import DEFAULT_PATTERN_REGISTRY
 from src.ui.trace_worker import ProgressButton
+from src.ui.widgets import LabeledSliderSpinBox
 
 
 def _swatch_icon(hex_color: str) -> QIcon:
@@ -84,6 +88,7 @@ class SettingsPanel(QWidget):
     layer_props_changed        = Signal(int, dict)
     layer_merge_requested      = Signal(int)
     layer_selected             = Signal(int)
+    preset_layer_states_loaded = Signal(list)
 
     add_object_requested        = Signal()
     delete_object_requested     = Signal()
@@ -108,9 +113,10 @@ class SettingsPanel(QWidget):
 
     def __init__(self, settings: PlotterSettings, parent=None):
         super().__init__(parent)
-        self._settings        = settings
-        self._updating_layers = False
-        self._updating_objs   = False
+        self._settings          = settings
+        self._updating_layers   = False
+        self._updating_objs     = False
+        self._active_layers_ref: List[ColourLayer] = []
         self._debounce_timer  = QTimer(self)
         self._debounce_timer.setSingleShot(True)
         self._debounce_timer.setInterval(150)
@@ -333,22 +339,27 @@ class SettingsPanel(QWidget):
         vbox = QVBoxLayout(box)
 
         self._tracing_presets = load_tracing_presets()
-        preset_row = QHBoxLayout()
         self.preset_combo = QComboBox()
         self._refresh_preset_combo()
+        vbox.addWidget(self.preset_combo)
+
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(4)
         self.btn_apply_preset = QPushButton("Apply")
-        self.btn_apply_preset.setMaximumWidth(52)
         self.btn_apply_preset.clicked.connect(self._on_apply_preset_clicked)
         self.btn_save_preset = QPushButton("Save...")
-        self.btn_save_preset.setMaximumWidth(56)
         self.btn_save_preset.clicked.connect(self._on_save_preset_clicked)
+        self.btn_import_preset = QPushButton("Import...")
+        self.btn_import_preset.clicked.connect(self._on_import_preset_clicked)
+        self.btn_export_preset = QPushButton("Export...")
+        self.btn_export_preset.clicked.connect(self._on_export_preset_clicked)
         self.btn_del_preset = QPushButton("Del")
-        self.btn_del_preset.setMaximumWidth(38)
         self.btn_del_preset.clicked.connect(self._on_delete_preset_clicked)
-        preset_row.addWidget(self.preset_combo, stretch=1)
-        preset_row.addWidget(self.btn_apply_preset)
-        preset_row.addWidget(self.btn_save_preset)
-        preset_row.addWidget(self.btn_del_preset)
+        for btn in (
+            self.btn_apply_preset, self.btn_save_preset,
+            self.btn_import_preset, self.btn_export_preset, self.btn_del_preset,
+        ):
+            preset_row.addWidget(btn)
         vbox.addLayout(preset_row)
 
         self.chk_remove_bg        = QCheckBox("Remove Background (Subject Only)")
@@ -358,6 +369,10 @@ class SettingsPanel(QWidget):
         self.chk_pass_color       = QCheckBox("Colour Regions (Shading)")
         self.chk_pass_cbn         = QCheckBox("Colour-by-Number Labels (1-X)")
         self.chk_pass_photo       = QCheckBox("Photo Engraving (Cross-Hatch)")
+        self.chk_pass_flow        = QCheckBox("Flow-Field Strokes (Van Gogh)")
+        self.chk_pass_wave        = QCheckBox("Wave Scanlines (Edge-Locked)")
+        self.chk_pass_spiral      = QCheckBox("Spiral Halftone (Dual-Ripple)")
+        self.chk_pass_topo        = QCheckBox("Topo Contours (Iso-Levels)")
         self.chk_photo_detail     = QCheckBox("Photo Detail Lines (XDoG)")
         self.chk_auto_lum_density = QCheckBox("Auto Luminance Density")
         self.chk_force_blacks     = QCheckBox("Force Solid Blacks")
@@ -369,6 +384,10 @@ class SettingsPanel(QWidget):
         self.chk_pass_color.setChecked(self._settings.pass_color_regions)
         self.chk_pass_cbn.setChecked(self._settings.pass_cbn_labels)
         self.chk_pass_photo.setChecked(self._settings.pass_photo_engraving)
+        self.chk_pass_flow.setChecked(self._settings.pass_flow_field_strokes)
+        self.chk_pass_wave.setChecked(self._settings.pass_wave_scanlines)
+        self.chk_pass_spiral.setChecked(self._settings.pass_spiral_halftone)
+        self.chk_pass_topo.setChecked(self._settings.pass_topo_contours)
         self.chk_photo_detail.setChecked(self._settings.photo_detail_lines)
         self.chk_auto_lum_density.setChecked(self._settings.auto_luminance_density)
         self.chk_force_blacks.setChecked(self._settings.force_solid_blacks)
@@ -377,7 +396,8 @@ class SettingsPanel(QWidget):
         for chk in (
             self.chk_remove_bg, self.chk_pass_neural, self.chk_pass_opencv,
             self.chk_pass_shadows, self.chk_pass_color, self.chk_pass_cbn,
-            self.chk_pass_photo, self.chk_photo_detail,
+            self.chk_pass_photo, self.chk_pass_flow, self.chk_pass_wave,
+            self.chk_pass_spiral, self.chk_pass_topo, self.chk_photo_detail,
             self.chk_auto_lum_density, self.chk_force_blacks,
         ):
             vbox.addWidget(chk)
@@ -385,18 +405,27 @@ class SettingsPanel(QWidget):
         form = QFormLayout()
         self.bg_cutoff       = self._dspin(0.05, 0.95, 0.05, 2, self._settings.bg_subject_cutoff, emit=False)
         self.photo_levels    = self._ispin(2, 6, self._settings.photo_levels, emit=False)
-        self.black_cutoff    = self._slider(15, 110, self._settings.black_fill_cutoff)
-        self.bright_suppress = self._slider(0, 100, int(round(self._settings.bright_line_suppression * 100)))
-        self.lbl_bright_sup  = QLabel(f"Bright Suppress: {self._settings.bright_line_suppression:.2f}")
-        self.bright_suppress.valueChanged.connect(lambda v: self.lbl_bright_sup.setText(f"Bright Suppress: {v / 100.0:.2f}"))
-        self.line_sens       = self._slider(1, 15, self._settings.line_art_sensitivity)
-        self.line_tex_clean  = self._slider(0, 10, self._settings.line_art_texture_cleanup)
+        self.black_cutoff    = LabeledSliderSpinBox(15, 110, self._settings.black_fill_cutoff, decimals=0, step=1)
+        self.ink_protect     = LabeledSliderSpinBox(0, 8, self._settings.ink_protect_margin_px, decimals=0, step=1, suffix=" px")
+        self.flow_length     = LabeledSliderSpinBox(4, 60, self._settings.flow_stroke_length_px, decimals=0, step=1, suffix=" px")
+        self.flow_smooth     = LabeledSliderSpinBox(0.5, 12.0, self._settings.flow_smoothness, decimals=1, step=0.5)
+        self.flow_density    = LabeledSliderSpinBox(0.05, 0.85, self._settings.flow_density_threshold, decimals=2, step=0.05)
+        self.wave_spacing    = LabeledSliderSpinBox(3, 24, self._settings.wave_spacing_px, decimals=0, step=1, suffix=" px")
+        self.wave_amp        = LabeledSliderSpinBox(0.5, 10.0, self._settings.wave_amplitude_px, decimals=1, step=0.5, suffix=" px")
+        self.wave_edge_lock  = LabeledSliderSpinBox(0.0, 1.0, self._settings.wave_edge_lock, decimals=2, step=0.05)
+        self.spiral_spacing  = LabeledSliderSpinBox(2.5, 18.0, self._settings.spiral_spacing_px, decimals=1, step=0.5, suffix=" px")
+        self.spiral_amp      = LabeledSliderSpinBox(0.5, 8.0, self._settings.spiral_amplitude_px, decimals=1, step=0.5, suffix=" px")
+        self.topo_levels     = LabeledSliderSpinBox(3, 20, self._settings.topo_levels, decimals=0, step=1)
+        self.topo_smooth     = LabeledSliderSpinBox(0.5, 10.0, self._settings.topo_smoothness, decimals=1, step=0.5)
+        self.bright_suppress = LabeledSliderSpinBox(0.0, 1.0, self._settings.bright_line_suppression, decimals=2, step=0.05)
+        self.line_sens       = LabeledSliderSpinBox(1, 15, self._settings.line_art_sensitivity, decimals=0, step=1)
+        self.line_tex_clean  = LabeledSliderSpinBox(0, 10, self._settings.line_art_texture_cleanup, decimals=0, step=1)
         self.potrace_turd    = self._ispin(0, 250, self._settings.potrace_turdsize, step=5, emit=False)
         self.potrace_alpha   = self._dspin(0.0, 1.34, 0.1, 2, self._settings.potrace_alphamax, emit=False)
-        self.raster_colors   = self._slider(1, 12, self._settings.raster_max_colors)
+        self.raster_colors   = LabeledSliderSpinBox(1, 12, self._settings.raster_max_colors, decimals=0, step=1)
         self.chroma_weight   = self._dspin(0.5, 3.0, 0.1, 1, self._settings.colour_chroma_weight, emit=False)
         self.white_cutoff    = self._ispin(150, 255, self._settings.raster_white_threshold, step=5, emit=False)
-        self.raster_smooth   = self._slider(1, 10, self._settings.raster_smoothing)
+        self.raster_smooth   = LabeledSliderSpinBox(1, 10, self._settings.raster_smoothing, decimals=0, step=1)
         self.raster_min_area = self._dspin(10.0, 1000.0, 10.0, 0, self._settings.raster_min_area_px, emit=False)
         self.raster_eps      = self._dspin(0.3, 10.0, 0.2, 2, self._settings.raster_simplify_eps, emit=False)
 
@@ -409,7 +438,18 @@ class SettingsPanel(QWidget):
         form.addRow("Subject Cutoff:", self.bg_cutoff)
         form.addRow("Photo Levels:", self.photo_levels)
         form.addRow("Deep Black Cutoff:", self.black_cutoff)
-        form.addRow(self.lbl_bright_sup, self.bright_suppress)
+        form.addRow("Ink Protect:", self.ink_protect)
+        form.addRow("Flow Length:", self.flow_length)
+        form.addRow("Flow Smooth:", self.flow_smooth)
+        form.addRow("Flow Threshold:", self.flow_density)
+        form.addRow("Wave Spacing:", self.wave_spacing)
+        form.addRow("Wave Amp:", self.wave_amp)
+        form.addRow("Wave Edge Lock:", self.wave_edge_lock)
+        form.addRow("Spiral Spacing:", self.spiral_spacing)
+        form.addRow("Spiral Amp:", self.spiral_amp)
+        form.addRow("Topo Levels:", self.topo_levels)
+        form.addRow("Topo Smooth:", self.topo_smooth)
+        form.addRow("Bright Suppress:", self.bright_suppress)
         form.addRow("Threshold / Sens:", self.line_sens)
         form.addRow("Texture Cleanup:", self.line_tex_clean)
         form.addRow("Speckle (turdsize):", self.potrace_turd)
@@ -480,32 +520,25 @@ class SettingsPanel(QWidget):
         self.chk_auto_bw.toggled.connect(self.auto_bw_toggled.emit)
         vbox.addWidget(self.chk_auto_bw)
 
-        dens_row = QHBoxLayout()
-        self.lbl_density    = QLabel(f"Density: {self._settings.shading_density_scale:.2f}x")
-        self.density_slider = self._slider(30, 300, int(round(self._settings.shading_density_scale * 100)))
-        self.density_slider.valueChanged.connect(lambda v: self.lbl_density.setText(f"Density: {v / 100.0:.2f}x"))
-        self.density_slider.sliderReleased.connect(self._on_slider_committed)
-        dens_row.addWidget(self.lbl_density)
-        dens_row.addWidget(self.density_slider)
-        vbox.addLayout(dens_row)
+        shade_form = QFormLayout()
+        self.density_slider = LabeledSliderSpinBox(
+            0.30, 3.00, self._settings.shading_density_scale, decimals=2, step=0.05, suffix="x"
+        )
+        self.density_slider.value_committed.connect(self._on_slider_committed)
+        shade_form.addRow("Density:", self.density_slider)
 
-        gamma_row = QHBoxLayout()
-        self.lbl_gamma    = QLabel(f"Gamma: {self._settings.tonal_gamma:.2f}")
-        self.gamma_slider = self._slider(60, 200, int(round(self._settings.tonal_gamma * 100)))
-        self.gamma_slider.valueChanged.connect(lambda v: self.lbl_gamma.setText(f"Gamma: {v / 100.0:.2f}"))
-        self.gamma_slider.sliderReleased.connect(self._on_slider_committed)
-        gamma_row.addWidget(self.lbl_gamma)
-        gamma_row.addWidget(self.gamma_slider)
-        vbox.addLayout(gamma_row)
+        self.gamma_slider = LabeledSliderSpinBox(
+            0.60, 2.00, self._settings.tonal_gamma, decimals=2, step=0.05
+        )
+        self.gamma_slider.value_committed.connect(self._on_slider_committed)
+        shade_form.addRow("Gamma:", self.gamma_slider)
 
-        dark_row = QHBoxLayout()
-        self.lbl_darkness = QLabel(f"Dark Fill: {self._settings.dark_fill_spacing_mm:.2f}mm")
-        self.dark_slider  = self._slider(25, 150, int(round(self._settings.dark_fill_spacing_mm * 100)))
-        self.dark_slider.valueChanged.connect(lambda v: self.lbl_darkness.setText(f"Dark Fill: {v / 100.0:.2f}mm"))
-        self.dark_slider.sliderReleased.connect(self._on_slider_committed)
-        dark_row.addWidget(self.lbl_darkness)
-        dark_row.addWidget(self.dark_slider)
-        vbox.addLayout(dark_row)
+        self.dark_slider = LabeledSliderSpinBox(
+            0.25, 1.50, self._settings.dark_fill_spacing_mm, decimals=2, step=0.05, suffix=" mm"
+        )
+        self.dark_slider.value_committed.connect(self._on_slider_committed)
+        shade_form.addRow("Dark Fill:", self.dark_slider)
+        vbox.addLayout(shade_form)
 
         pat_row = QHBoxLayout()
         self.obj_pattern_combo = QComboBox()
@@ -599,13 +632,6 @@ class SettingsPanel(QWidget):
         if idx >= 0:
             combo.setCurrentIndex(idx)
 
-    def _slider(self, mn: int, mx: int, val: int) -> QSlider:
-        sl = QSlider(Qt.Horizontal)
-        sl.setTracking(True)
-        sl.setRange(mn, mx)
-        sl.setValue(val)
-        return sl
-
     def _dspin(
         self, mn: float, mx: float, step: float, dec: int, val: float, emit: bool = True
     ) -> QDoubleSpinBox:
@@ -659,9 +685,9 @@ class SettingsPanel(QWidget):
         s.hatch_spacing_mm         = self.hatch_spacing.value()
         s.hatch_angle_deg          = self.hatch_angle.value()
         s.shading_inset_mm         = self.shading_inset.value()
-        s.shading_density_scale    = self.density_slider.value() / 100.0
-        s.tonal_gamma              = self.gamma_slider.value() / 100.0
-        s.dark_fill_spacing_mm     = self.dark_slider.value() / 100.0
+        s.shading_density_scale    = self.density_slider.value()
+        s.tonal_gamma              = self.gamma_slider.value()
+        s.dark_fill_spacing_mm     = self.dark_slider.value()
         s.vary_angle_by_region     = self.chk_vary_angle.isChecked()
         s.cross_hatch              = s.shading_mode == SHADING_CROSS
         s.pass_neural_ink          = self.chk_pass_neural.isChecked()
@@ -670,22 +696,37 @@ class SettingsPanel(QWidget):
         s.pass_color_regions       = self.chk_pass_color.isChecked()
         s.pass_cbn_labels          = self.chk_pass_cbn.isChecked()
         s.pass_photo_engraving     = self.chk_pass_photo.isChecked()
+        s.pass_flow_field_strokes  = self.chk_pass_flow.isChecked()
+        s.pass_wave_scanlines      = self.chk_pass_wave.isChecked()
+        s.pass_spiral_halftone     = self.chk_pass_spiral.isChecked()
+        s.pass_topo_contours       = self.chk_pass_topo.isChecked()
         s.remove_background        = self.chk_remove_bg.isChecked()
         s.bg_subject_cutoff        = self.bg_cutoff.value()
         s.photo_levels             = self.photo_levels.value()
         s.photo_detail_lines       = self.chk_photo_detail.isChecked()
-        s.bright_line_suppression  = self.bright_suppress.value() / 100.0
+        s.bright_line_suppression  = self.bright_suppress.value()
         s.auto_luminance_density   = self.chk_auto_lum_density.isChecked()
         s.force_solid_blacks       = self.chk_force_blacks.isChecked()
-        s.black_fill_cutoff        = self.black_cutoff.value()
+        s.black_fill_cutoff        = self.black_cutoff.int_value()
+        s.ink_protect_margin_px    = self.ink_protect.int_value()
+        s.flow_stroke_length_px    = self.flow_length.int_value()
+        s.flow_smoothness          = self.flow_smooth.value()
+        s.flow_density_threshold   = self.flow_density.value()
+        s.wave_spacing_px          = self.wave_spacing.int_value()
+        s.wave_amplitude_px        = self.wave_amp.value()
+        s.wave_edge_lock           = self.wave_edge_lock.value()
+        s.spiral_spacing_px        = self.spiral_spacing.value()
+        s.spiral_amplitude_px      = self.spiral_amp.value()
+        s.topo_levels              = self.topo_levels.int_value()
+        s.topo_smoothness          = self.topo_smooth.value()
         s.potrace_turdsize         = self.potrace_turd.value()
         s.potrace_alphamax         = self.potrace_alpha.value()
-        s.line_art_sensitivity     = self.line_sens.value()
-        s.line_art_texture_cleanup = self.line_tex_clean.value()
-        s.raster_max_colors        = self.raster_colors.value()
+        s.line_art_sensitivity     = self.line_sens.int_value()
+        s.line_art_texture_cleanup = self.line_tex_clean.int_value()
+        s.raster_max_colors        = self.raster_colors.int_value()
         s.colour_chroma_weight     = self.chroma_weight.value()
         s.raster_white_threshold   = self.white_cutoff.value()
-        s.raster_smoothing         = self.raster_smooth.value()
+        s.raster_smoothing         = self.raster_smooth.int_value()
         s.raster_min_area_px       = self.raster_min_area.value()
         s.raster_simplify_eps      = self.raster_eps.value()
         s.raster_ignore_white      = self.chk_ignore_white.isChecked()
@@ -787,6 +828,7 @@ class SettingsPanel(QWidget):
         self.layer_list.addItem(item)
 
     def populate_layers(self, layers: List[ColourLayer], select_row: int = -1) -> None:
+        self._active_layers_ref = list(layers)
         self._updating_layers = True
         self.layer_list.blockSignals(True)
         try:
@@ -960,8 +1002,8 @@ class SettingsPanel(QWidget):
         if checked:
             self.chk_auto_lum_density.setChecked(True)
             self.chk_force_blacks.setChecked(True)
-            if self.chk_pass_photo.isChecked() and self.bright_suppress.value() == 0:
-                self.bright_suppress.setValue(75)
+            if self.chk_pass_photo.isChecked() and self.bright_suppress.value() == 0.0:
+                self.bright_suppress.setValue(0.75)
         self.sync_to_settings()
 
     def _refresh_preset_combo(self, select_name: str = "") -> None:
@@ -979,10 +1021,14 @@ class SettingsPanel(QWidget):
         return (
             self.chk_remove_bg, self.chk_pass_neural, self.chk_pass_opencv,
             self.chk_pass_shadows, self.chk_pass_color, self.chk_pass_cbn,
-            self.chk_pass_photo, self.chk_photo_detail, self.chk_auto_lum_density,
-            self.chk_force_blacks, self.chk_ignore_white, self.chk_auto_bw,
-            self.chk_plot_numbers, self.bg_cutoff, self.photo_levels,
-            self.black_cutoff, self.bright_suppress, self.line_sens,
+            self.chk_pass_photo, self.chk_pass_flow, self.chk_pass_wave,
+            self.chk_pass_spiral, self.chk_pass_topo, self.chk_photo_detail,
+            self.chk_auto_lum_density, self.chk_force_blacks, self.chk_ignore_white,
+            self.chk_auto_bw, self.chk_plot_numbers, self.bg_cutoff, self.photo_levels,
+            self.black_cutoff, self.ink_protect, self.flow_length, self.flow_smooth,
+            self.flow_density, self.wave_spacing, self.wave_amp, self.wave_edge_lock,
+            self.spiral_spacing, self.spiral_amp, self.topo_levels, self.topo_smooth,
+            self.bright_suppress, self.line_sens,
             self.line_tex_clean, self.potrace_turd, self.potrace_alpha,
             self.raster_colors, self.chroma_weight, self.white_cutoff,
             self.raster_smooth, self.raster_min_area, self.raster_eps,
@@ -999,6 +1045,10 @@ class SettingsPanel(QWidget):
         self.chk_pass_color.setChecked(bool(s.pass_color_regions))
         self.chk_pass_cbn.setChecked(bool(s.pass_cbn_labels))
         self.chk_pass_photo.setChecked(bool(s.pass_photo_engraving))
+        self.chk_pass_flow.setChecked(bool(s.pass_flow_field_strokes))
+        self.chk_pass_wave.setChecked(bool(s.pass_wave_scanlines))
+        self.chk_pass_spiral.setChecked(bool(s.pass_spiral_halftone))
+        self.chk_pass_topo.setChecked(bool(s.pass_topo_contours))
         self.chk_photo_detail.setChecked(bool(s.photo_detail_lines))
         self.chk_auto_lum_density.setChecked(bool(s.auto_luminance_density))
         self.chk_force_blacks.setChecked(bool(s.force_solid_blacks))
@@ -1008,8 +1058,18 @@ class SettingsPanel(QWidget):
         self.bg_cutoff.setValue(float(s.bg_subject_cutoff))
         self.photo_levels.setValue(int(s.photo_levels))
         self.black_cutoff.setValue(int(s.black_fill_cutoff))
-        self.bright_suppress.setValue(int(round(s.bright_line_suppression * 100)))
-        self.lbl_bright_sup.setText(f"Bright Suppress: {s.bright_line_suppression:.2f}")
+        self.ink_protect.setValue(int(s.ink_protect_margin_px))
+        self.flow_length.setValue(int(s.flow_stroke_length_px))
+        self.flow_smooth.setValue(float(s.flow_smoothness))
+        self.flow_density.setValue(float(s.flow_density_threshold))
+        self.wave_spacing.setValue(int(s.wave_spacing_px))
+        self.wave_amp.setValue(float(s.wave_amplitude_px))
+        self.wave_edge_lock.setValue(float(s.wave_edge_lock))
+        self.spiral_spacing.setValue(float(s.spiral_spacing_px))
+        self.spiral_amp.setValue(float(s.spiral_amplitude_px))
+        self.topo_levels.setValue(int(s.topo_levels))
+        self.topo_smooth.setValue(float(s.topo_smoothness))
+        self.bright_suppress.setValue(float(s.bright_line_suppression))
         self.line_sens.setValue(int(s.line_art_sensitivity))
         self.line_tex_clean.setValue(int(s.line_art_texture_cleanup))
         self.potrace_turd.setValue(int(s.potrace_turdsize))
@@ -1020,12 +1080,9 @@ class SettingsPanel(QWidget):
         self.raster_smooth.setValue(int(s.raster_smoothing))
         self.raster_min_area.setValue(float(s.raster_min_area_px))
         self.raster_eps.setValue(float(s.raster_simplify_eps))
-        self.density_slider.setValue(int(round(s.shading_density_scale * 100)))
-        self.lbl_density.setText(f"Density: {s.shading_density_scale:.2f}x")
-        self.gamma_slider.setValue(int(round(s.tonal_gamma * 100)))
-        self.lbl_gamma.setText(f"Gamma: {s.tonal_gamma:.2f}")
-        self.dark_slider.setValue(int(round(s.dark_fill_spacing_mm * 100)))
-        self.lbl_darkness.setText(f"Dark Fill: {s.dark_fill_spacing_mm:.2f}mm")
+        self.density_slider.setValue(float(s.shading_density_scale))
+        self.gamma_slider.setValue(float(s.tonal_gamma))
+        self.dark_slider.setValue(float(s.dark_fill_spacing_mm))
         self._select_combo_data(self.obj_pattern_combo, pattern)
         self.obj_angle_spin.setValue(float(angle_deg))
 
@@ -1044,8 +1101,12 @@ class SettingsPanel(QWidget):
                 w.blockSignals(False)
         self.sync_to_settings()
         self.auto_bw_toggled.emit(bool(self._settings.auto_bw_mode))
+        self.plot_numbers_toggled.emit(bool(self._settings.plot_region_numbers))
         self.object_shading_pattern_changed.emit(pattern)
         self.object_shading_angle_changed.emit(angle_deg)
+        saved_layers = preset.get("layer_states")
+        if isinstance(saved_layers, list) and saved_layers:
+            self.preset_layer_states_loaded.emit(saved_layers)
         return True
 
     def _on_apply_preset_clicked(self) -> None:
@@ -1053,19 +1114,49 @@ class SettingsPanel(QWidget):
         if name:
             self.apply_preset_by_name(name)
 
+    def _capture_current_recipe(self) -> dict:
+        self.sync_to_settings()
+        layer_states = extract_layer_states(self._active_layers_ref) if self._active_layers_ref else None
+        return extract_preset_dict(
+            self._settings,
+            object_pattern=str(self.obj_pattern_combo.currentData() or ""),
+            object_angle_deg=float(self.obj_angle_spin.value()),
+            layer_states=layer_states,
+        )
+
     def _on_save_preset_clicked(self) -> None:
         cur  = str(self.preset_combo.currentData() or "")
         name, ok = QInputDialog.getText(self, "Save Tracing Preset", "Preset name:", text=cur)
         if not ok or not name.strip():
             return
-        self.sync_to_settings()
-        recipe = extract_preset_dict(
-            self._settings,
-            object_pattern=str(self.obj_pattern_combo.currentData() or ""),
-            object_angle_deg=float(self.obj_angle_spin.value()),
-        )
+        recipe = self._capture_current_recipe()
         self._tracing_presets = save_tracing_preset(name.strip(), recipe)
         self._refresh_preset_combo(select_name=name.strip())
+
+    def _on_import_preset_clicked(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import Tracing Preset", "", "JSON Presets (*.json)"
+        )
+        if not path:
+            return
+        try:
+            name, presets = import_tracing_preset_file(Path(path))
+        except Exception as exc:
+            QMessageBox.warning(self, "Import Failed", str(exc))
+            return
+        self._tracing_presets = presets
+        self._refresh_preset_combo(select_name=name)
+        self.apply_preset_by_name(name)
+
+    def _on_export_preset_clicked(self) -> None:
+        name = str(self.preset_combo.currentData() or "Custom Preset")
+        default_name = f"{name.replace(' ', '_')}.json"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export Tracing Preset", default_name, "JSON Presets (*.json)"
+        )
+        if not path:
+            return
+        export_tracing_preset_file(name, self._capture_current_recipe(), Path(path))
 
     def _on_delete_preset_clicked(self) -> None:
         name = str(self.preset_combo.currentData() or "")

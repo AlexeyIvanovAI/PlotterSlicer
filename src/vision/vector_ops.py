@@ -62,19 +62,48 @@ def _shape_points(kind: str, p0: Point2D, p1: Point2D) -> List[Point2D]:
     return pts
 
 
+def _pts_aabb(pts: List[Point2D]) -> tuple[float, float, float, float]:
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _aabb_overlaps(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
+    return not (a[2] < b[0] or a[0] > b[2] or a[3] < b[1] or a[1] > b[3])
+
+
+def _get_poly_aabb(poly: Polyline) -> tuple[float, float, float, float]:
+    cached = getattr(poly, "_aabb_cache", None)
+    if cached is not None and cached[0] == len(poly.points):
+        return cached[1]
+    box = _pts_aabb(poly.points)
+    setattr(poly, "_aabb_cache", (len(poly.points), box))
+    return box
+
+
+def _get_reg_aabb(reg: FilledRegion) -> tuple[float, float, float, float]:
+    cached = getattr(reg, "_aabb_cache", None)
+    if cached is not None and cached[0] == len(reg.exterior):
+        return cached[1]
+    box = _pts_aabb(reg.exterior)
+    setattr(reg, "_aabb_cache", (len(reg.exterior), box))
+    return box
+
+
 def _erase_from_layer(lyr: ColourLayer, eraser_geom) -> bool:
     kept_outlines: List[Polyline]     = []
     kept_regions:  List[FilledRegion] = []
     removed = False
+    eb      = eraser_geom.bounds
 
     for poly in lyr.outlines:
-        if len(poly.points) >= 2 and LineString(poly.points).intersects(eraser_geom):
+        if len(poly.points) >= 2 and _aabb_overlaps(_get_poly_aabb(poly), eb) and LineString(poly.points).intersects(eraser_geom):
             removed = True
         else:
             kept_outlines.append(poly)
 
     for reg in lyr.regions:
-        if len(reg.exterior) >= 3:
+        if len(reg.exterior) >= 3 and _aabb_overlaps(_get_reg_aabb(reg), eb):
             pg = Polygon(reg.exterior, [h for h in reg.holes if len(h) >= 3])
             if not pg.is_valid: pg = pg.buffer(0)
             if not pg.is_empty and pg.intersects(eraser_geom):
@@ -185,11 +214,13 @@ class VectorEditorState:
 
 
 def _layer_hits_eraser(lyr: ColourLayer, eraser_geom) -> bool:
+    eb = eraser_geom.bounds
     for poly in lyr.outlines:
-        if len(poly.points) >= 2 and LineString(poly.points).intersects(eraser_geom):
+        if len(poly.points) >= 2 and _aabb_overlaps(_get_poly_aabb(poly), eb) and LineString(poly.points).intersects(eraser_geom):
             return True
     for reg in lyr.regions:
-        if len(reg.exterior) < 3: continue
+        if len(reg.exterior) < 3 or not _aabb_overlaps(_get_reg_aabb(reg), eb):
+            continue
         pg = Polygon(reg.exterior, [h for h in reg.holes if len(h) >= 3])
         if not pg.is_valid: pg = pg.buffer(0)
         if not pg.is_empty and pg.intersects(eraser_geom):

@@ -209,6 +209,7 @@ def extract_photo_engraving_layers(
             slice_mask = cv2.bitwise_and(slice_mask, not_exclude)
         mean_lum = measure_mask_luminance(raw_gray, slice_mask if int(slice_mask.sum()) > 0 else mask)
 
+        stack_scale = 1.0 + 0.22 * max(0, n_levels - 2)
         label, sp_mm, ang_deg = _LEVEL_PRESETS[idx]
         lyr = ColourLayer(
             name=f"Engrave L{idx + 1}: {label}",
@@ -217,13 +218,14 @@ def extract_photo_engraving_layers(
             shading_enabled=True,
             shading_mode=SHADING_SERPENTINE,
             spacing_mm=sp_mm,
+            spacing_scale=stack_scale,
             angle_deg=ang_deg,
             draw_outlines=False,
             mean_luminance=mean_lum,
             regions=regions,
         )
         if settings.auto_luminance_density:
-            apply_luminance_density(lyr, settings)
+            apply_luminance_density(lyr, settings, keep_mode=(n_levels >= 3))
         layers.append(lyr)
 
     if settings.photo_detail_lines:

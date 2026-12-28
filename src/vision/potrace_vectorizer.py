@@ -47,11 +47,11 @@ def is_potrace_available() -> bool:
 
 def _scharr_edge_gate(gray: np.ndarray, sens: int, tc: int) -> np.ndarray:
     """Return mask of regions with crisp local gradient (drops blurry/soft background grime)."""
-    gx   = cv2.Scharr(gray, cv2.CV_32F, 1, 0)
-    gy   = cv2.Scharr(gray, cv2.CV_32F, 0, 1)
-    grad = cv2.magnitude(gx, gy)
+    gx       = cv2.Scharr(gray, cv2.CV_32F, 1, 0)
+    gy       = cv2.Scharr(gray, cv2.CV_32F, 0, 1)
+    grad     = cv2.magnitude(gx, gy)
     grad_dil = cv2.dilate(grad, np.ones((3, 3), np.uint8))
-    thr      = max(25.0, 95.0 - sens * 4.5 + tc * 4.5)
+    thr      = max(35.0, 120.0 - sens * 4.5 + tc * 5.5)
     return (grad_dil >= thr).astype(np.uint8) * 255
 
 
@@ -76,7 +76,12 @@ def _build_opencv_ink(rgb: np.ndarray, settings: PlotterSettings, scale: float) 
     dodge    = cv2.divide(filtered, blur_bg, scale=255)
     dodge_th = min(248, 224 + int(sens * 1.5))
     dark_ink = (dodge < dodge_th).astype(np.uint8) * 255
-    return cv2.bitwise_and(dark_ink, _scharr_edge_gate(filtered, sens, tc))
+
+    # Require a minimum local brightness drop so faint concrete stains do not trigger dodge.
+    contrast_min = max(4.0, 16.0 - sens * 0.7 + tc * 1.0)
+    local_drop   = (blur_bg.astype(np.int16) - filtered.astype(np.int16)) >= contrast_min
+    gate         = cv2.bitwise_and(_scharr_edge_gate(filtered, sens, tc), local_drop.astype(np.uint8) * 255)
+    return cv2.bitwise_and(dark_ink, gate)
 
 
 def _build_bw_bitmap(rgb: np.ndarray, settings: PlotterSettings) -> tuple[np.ndarray, float]:

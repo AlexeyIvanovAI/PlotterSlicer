@@ -55,7 +55,7 @@ def suppress_bright_lines(
 
 
 def compute_physical_spacing(
-    mean_lum: float, settings: PlotterSettings, mode: str
+    mean_lum: float, settings: PlotterSettings, mode: str, spacing_scale: float = 1.0
 ) -> Tuple[bool, float]:
     """Compute continuous physical ink-coverage spacing from mean_luminance and pen_tip_mm."""
     lum        = max(0.0, min(1.0, float(mean_lum)))
@@ -69,11 +69,11 @@ def compute_physical_spacing(
     darkness = max(0.0, min(0.95, (1.0 - lum) ** gamma))
 
     target = (pen_tip / max(darkness, 0.08)) / density
-    target = max(0.25, min(4.50, target))
+    target = max(0.25, min(4.50, target * max(0.5, float(spacing_scale))))
 
     if lum < 0.35:
         dark_cap = max(0.25, min(1.50, float(settings.dark_fill_spacing_mm)))
-        target   = max(0.25, min(target, dark_cap / density))
+        target   = max(0.25, min(target, (dark_cap * max(0.5, float(spacing_scale))) / density))
 
     if mode == SHADING_CROSS and darkness > 0.70:
         target = max(0.25, target * 1.85)
@@ -81,7 +81,9 @@ def compute_physical_spacing(
     return True, target
 
 
-def apply_luminance_density(layer: ColourLayer, settings: Optional[PlotterSettings] = None) -> None:
+def apply_luminance_density(
+    layer: ColourLayer, settings: Optional[PlotterSettings] = None, keep_mode: bool = False
+) -> None:
     """Configure layer shading mode for Auto Luminance Density; spacing is computed live on Slice."""
     lum        = layer.effective_luminance()
     white_norm = min(0.85, max(0.60, float(settings.raster_white_threshold) / 255.0)) if settings is not None else 0.85
@@ -90,9 +92,10 @@ def apply_luminance_density(layer: ColourLayer, settings: Optional[PlotterSettin
         return
 
     layer.shading_enabled = True
-    layer.shading_mode    = SHADING_CROSS if lum < 0.22 else SHADING_SERPENTINE
+    if not keep_mode:
+        layer.shading_mode = SHADING_CROSS if lum < 0.22 else SHADING_SERPENTINE
     # Leave spacing_mm=None so pen_tip_mm, tonal_gamma, density, and dark_fill_spacing apply live.
-    layer.spacing_mm      = None
+    layer.spacing_mm = None
 
 
 def _smooth_contour_pts(cnt: np.ndarray, eps: float) -> List[Point2D]:

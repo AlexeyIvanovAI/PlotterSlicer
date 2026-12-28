@@ -151,3 +151,31 @@ def delete_tracing_preset(
 
 def is_builtin_preset(name: str) -> bool:
     return name in BUILTIN_PRESET_NAMES
+
+
+def export_tracing_preset_file(name: str, preset: Dict[str, Any], dest_path: Path) -> Path:
+    """Export a single named preset to a shareable JSON file."""
+    clean = name.strip() or "Custom Preset"
+    payload = {"name": clean, "preset": dict(preset)}
+    _write_raw_json(Path(dest_path), payload)
+    return Path(dest_path)
+
+
+def import_tracing_preset_file(
+    src_path: Path, config_path: Path = DEFAULT_CONFIG_PATH
+) -> Tuple[str, Dict[str, Dict[str, Any]]]:
+    """Import a premade JSON preset file into tracing_presets in user_config.json."""
+    path = Path(src_path)
+    data = _read_raw_json(path)
+    if not data:
+        raise ValueError(f"Invalid or empty preset JSON: {path.name}")
+
+    if isinstance(data.get("preset"), dict):
+        name   = str(data.get("name") or path.stem).strip() or path.stem
+        recipe = dict(data["preset"])
+    else:
+        name   = path.stem.strip() or "Imported Preset"
+        recipe = dict(data)
+
+    presets = save_tracing_preset(name, recipe, config_path)
+    return name, presets

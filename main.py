@@ -8,30 +8,20 @@ optionally loads an SVG or image path passed on the command line.
 """
 
 import sys
-import traceback
 
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
+from src.core.crash_logger import CrashLogger
 from src.core.paths import resource_path
 from src.ui.main_window import MainWindow
 
 
-def _install_exception_hook(window: MainWindow) -> None:
-    """Log uncaught Python exceptions cleanly to stderr and Printer Log instead of silent crash."""
-    def _hook(exc_type, exc_val, exc_tb) -> None:
-        text = "".join(traceback.format_exception(exc_type, exc_val, exc_tb))
-        sys.stderr.write(text)
-        try:
-            window.printer_panel.append_log(f"Uncaught error: {exc_type.__name__}: {exc_val}")
-        except Exception:
-            pass
-
-    sys.excepthook = _hook
-
-
 # ---------- MAIN ----------
 def main() -> int:
+    crash_logger = CrashLogger()
+    crash_logger.install()
+
     app = QApplication(sys.argv)
     app.setApplicationName("PlotterSlicer")
     if sys.platform.startswith("linux"):
@@ -47,14 +37,17 @@ def main() -> int:
     window = MainWindow()
     if not icon.isNull():
         window.setWindowIcon(icon)
-    _install_exception_hook(window)
+    crash_logger.set_ui_callback(window.printer_panel.append_log)
     window.show()
 
     # Load file immediately if launched with a path argument.
     if len(sys.argv) > 1:
         window.load_file(sys.argv[1])
 
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        crash_logger.uninstall()
 
 
 if __name__ == "__main__":

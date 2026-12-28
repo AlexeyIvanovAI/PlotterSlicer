@@ -1,9 +1,9 @@
 # @author Alexey Ivanov
 """Built-in and user-saved Vectorizer + Shading presets for PlotterSlicer."""
 
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from src.core.settings import SHADING_SERPENTINE, PlotterSettings
+from src.core.settings import SHADING_SERPENTINE, ColourLayer, PlotterSettings
 
 BUILTIN_PRESET_NAMES = ("Photo Portrait", "Colour Anime", "Black & White Manga")
 
@@ -15,6 +15,10 @@ PRESET_SETTINGS_KEYS = (
     "pass_color_regions",
     "pass_cbn_labels",
     "pass_photo_engraving",
+    "pass_flow_field_strokes",
+    "pass_wave_scanlines",
+    "pass_spiral_halftone",
+    "pass_topo_contours",
     "photo_detail_lines",
     "auto_luminance_density",
     "force_solid_blacks",
@@ -24,6 +28,17 @@ PRESET_SETTINGS_KEYS = (
     "bg_subject_cutoff",
     "photo_levels",
     "black_fill_cutoff",
+    "ink_protect_margin_px",
+    "flow_stroke_length_px",
+    "flow_smoothness",
+    "flow_density_threshold",
+    "wave_spacing_px",
+    "wave_amplitude_px",
+    "wave_edge_lock",
+    "spiral_spacing_px",
+    "spiral_amplitude_px",
+    "topo_levels",
+    "topo_smoothness",
     "bright_line_suppression",
     "line_art_sensitivity",
     "line_art_texture_cleanup",
@@ -102,42 +117,116 @@ def get_builtin_presets() -> Dict[str, Dict[str, Any]]:
         "Black & White Manga": {
             "remove_background":        False,
             "pass_neural_ink":          True,
-            "pass_opencv_ink":          False,
+            "pass_opencv_ink":          True,
             "pass_brightness_shadows":  False,
-            "pass_color_regions":       True,
+            "pass_color_regions":       False,
             "pass_cbn_labels":          False,
-            "pass_photo_engraving":     False,
+            "pass_photo_engraving":     True,
+            "pass_flow_field_strokes":  False,
+            "pass_wave_scanlines":      False,
+            "pass_spiral_halftone":     False,
+            "pass_topo_contours":       False,
             "photo_detail_lines":       False,
             "auto_luminance_density":   True,
             "force_solid_blacks":       False,
             "raster_ignore_white":      True,
             "auto_bw_mode":             True,
             "plot_region_numbers":      False,
-            "bright_line_suppression":  0.25,
-            "shading_density_scale":    1.00,
+            "bg_subject_cutoff":        0.40,
+            "photo_levels":             2,
+            "black_fill_cutoff":        30,
+            "ink_protect_margin_px":    0,
+            "bright_line_suppression":  0.35,
+            "line_art_sensitivity":     9,
+            "line_art_texture_cleanup": 1,
+            "potrace_turdsize":         6,
+            "potrace_alphamax":         1.00,
+            "raster_max_colors":        12,
+            "colour_chroma_weight":     0.8,
+            "raster_white_threshold":   215,
+            "raster_smoothing":         1,
+            "raster_min_area_px":       20.0,
+            "raster_simplify_eps":      0.30,
+            "shading_density_scale":    0.65,
             "tonal_gamma":              1.15,
-            "dark_fill_spacing_mm":     0.45,
+            "dark_fill_spacing_mm":     1.30,
             "object_pattern":           "",
             "object_angle_deg":         45.0,
         },
     }
 
 
+def extract_layer_states(layers: List[ColourLayer]) -> List[Dict[str, Any]]:
+    """Serialize per-layer enabled/style overrides from an object's ColourLayers."""
+    return [
+        {
+            "name":            lyr.name,
+            "enabled":         bool(lyr.enabled),
+            "hex_color":       str(lyr.hex_color),
+            "shading_enabled": bool(lyr.shading_enabled),
+            "shading_mode":    lyr.shading_mode,
+            "spacing_mm":      lyr.spacing_mm,
+            "angle_deg":       float(lyr.angle_deg) if lyr.angle_deg is not None else None,
+            "draw_outlines":   bool(lyr.draw_outlines),
+        }
+        for lyr in layers
+    ]
+
+
+def _apply_single_layer_state(lyr: ColourLayer, state: Dict[str, Any]) -> None:
+    if "enabled" in state:         lyr.enabled = bool(state["enabled"])
+    if "hex_color" in state:       lyr.hex_color = str(state["hex_color"])
+    if "shading_enabled" in state: lyr.shading_enabled = bool(state["shading_enabled"])
+    if "shading_mode" in state:    lyr.shading_mode = state["shading_mode"]
+    if "spacing_mm" in state:      lyr.spacing_mm = state["spacing_mm"]
+    if "angle_deg" in state:
+        lyr.angle_deg = float(state["angle_deg"]) if state["angle_deg"] is not None else None
+    if "draw_outlines" in state:   lyr.draw_outlines = bool(state["draw_outlines"])
+
+
+def apply_layer_states(layers: List[ColourLayer], layer_states: List[Dict[str, Any]]) -> None:
+    """Restore saved per-layer overrides onto matching layers by name or index."""
+    if not layers or not layer_states:
+        return
+
+    used_indices = set()
+    by_name: Dict[str, List[int]] = {}
+    for idx, lyr in enumerate(layers):
+        by_name.setdefault(lyr.name, []).append(idx)
+
+    for idx, state in enumerate(layer_states):
+        if not isinstance(state, dict):
+            continue
+        name    = str(state.get("name", ""))
+        matches = [i for i in by_name.get(name, []) if i not in used_indices]
+        target  = matches[0] if matches else (idx if idx < len(layers) and idx not in used_indices else -1)
+        if target >= 0:
+            used_indices.add(target)
+            _apply_single_layer_state(layers[target], state)
+
+
 def extract_preset_dict(
-    settings: PlotterSettings, object_pattern: str = "", object_angle_deg: float = 45.0
+    settings: PlotterSettings,
+    object_pattern: str = "",
+    object_angle_deg: float = 45.0,
+    layer_states: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Capture current vectorizer and shading recipe from PlotterSettings."""
+    """Capture current vectorizer, shading, and optional per-layer recipe from PlotterSettings."""
     out: Dict[str, Any] = {k: getattr(settings, k) for k in PRESET_SETTINGS_KEYS if hasattr(settings, k)}
     out["object_pattern"]   = str(object_pattern)
     out["object_angle_deg"] = float(object_angle_deg)
+    if layer_states:
+        out["layer_states"] = list(layer_states)
     return out
 
 
 def apply_preset_dict(settings: PlotterSettings, preset: Dict[str, Any]) -> Tuple[str, float]:
-    """Apply preset fields onto settings and return (object_pattern, object_angle_deg)."""
+    """Apply preset fields onto settings, resetting omitted keys to defaults."""
+    defaults = PlotterSettings()
     for k in PRESET_SETTINGS_KEYS:
-        if k in preset and hasattr(settings, k):
-            setattr(settings, k, preset[k])
+        if hasattr(settings, k):
+            val = preset[k] if k in preset else getattr(defaults, k)
+            setattr(settings, k, val)
     pattern = str(preset.get("object_pattern", ""))
-    angle   = float(preset.get("object_angle_deg", settings.hatch_angle_deg))
+    angle   = float(preset.get("object_angle_deg", defaults.hatch_angle_deg))
     return pattern, angle

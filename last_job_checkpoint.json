@@ -1,0 +1,19 @@
+{
+  "source_name": "YaniNeko5Svg.svg",
+  "total_lines": 152153,
+  "last_acked_line": 152152,
+  "last_safe_stroke_line": 152151,
+  "percent_complete": 100.0,
+  "status": "completed",
+  "units": "G21",
+  "positioning": "G90",
+  "feed_draw": 2500.0,
+  "feed_travel": 5000.0,
+  "feed_z": 300.0,
+  "pen_up_z": 1.8,
+  "pen_down_z": 1.0,
+  "last_x": 100.0,
+  "last_y": 100.0,
+  "error_message": "",
+  "updated_at": "2026-12-27T06:06:01.763820+00:00"
+}

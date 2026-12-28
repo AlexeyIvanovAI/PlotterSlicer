@@ -52,7 +52,9 @@ def _resolve_layer_spacing(
     """Resolve (enabled, mode, spacing_mm) supporting physical coverage and density scaling."""
     if settings.auto_luminance_density and (layer.spacing_mm is None or layer.spacing_mm <= 0.0):
         from src.vision.luminance import compute_physical_spacing
-        ok, spacing_mm = compute_physical_spacing(layer.effective_luminance(), settings, mode)
+        ok, spacing_mm = compute_physical_spacing(
+            layer.effective_luminance(), settings, mode, spacing_scale=layer.spacing_scale
+        )
         if not ok:
             return False, mode, spacing_mm
     else:

@@ -9,6 +9,7 @@ from PySide6.QtGui import QAction, QColor, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (
     QColorDialog,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
 from src.core.config_store import load_user_config, save_config_section
 from src.core.gcode import generate_gcode
 from src.core.plate import BedObject, build_plate_job, effective_settings, init_object_placement
+from src.core.plot_checkpoint import PlotCheckpointManager, build_resume_gcode
 from src.core.region_ops import (
     add_custom_color_layer,
     reassign_region,
@@ -75,10 +77,12 @@ class MainWindow(QMainWindow):
         self.calibration_job: Optional[PlotJob]       = None
         self.streamer:        Optional[GCodeStreamer] = None
         self.is_sliced:       bool                    = False
+        self.checkpoint_mgr                           = PlotCheckpointManager()
 
         self._build_toolbar()
         self._build_layout()
         self._build_statusbar()
+        self._refresh_resume_ui()
 
         self.canvas.set_prepare_mode(True)
         self.canvas.render_job(None, self.settings, fit=True)
@@ -149,11 +153,41 @@ class MainWindow(QMainWindow):
         self.mode_badge.setStyleSheet("color: #F59E0B; font-weight: bold; padding-left: 6px;")
         tb.addWidget(self.mode_badge)
 
+    def _build_error_banner(self) -> QFrame:
+        banner = QFrame()
+        banner.setVisible(False)
+        banner.setStyleSheet(
+            "QFrame { background-color: #450A0A; border: 1px solid #DC2626; border-radius: 4px; }"
+            "QLabel { color: #FEE2E2; border: none; }"
+        )
+        row = QHBoxLayout(banner)
+        row.setContentsMargins(10, 6, 10, 6)
+        row.setSpacing(8)
+        self.error_banner_label = QLabel("")
+        self.error_banner_label.setWordWrap(True)
+        self.btn_banner_resume = QPushButton("Reconnect & Resume")
+        self.btn_banner_resume.setStyleSheet("background-color: #B45309; color: #FFFFFF; font-weight: bold; padding: 4px 10px;")
+        self.btn_banner_resume.clicked.connect(self._on_banner_resume_clicked)
+        self.btn_banner_dismiss = QPushButton("Dismiss")
+        self.btn_banner_dismiss.clicked.connect(lambda: self.error_banner.setVisible(False))
+        row.addWidget(self.error_banner_label, 1)
+        row.addWidget(self.btn_banner_resume)
+        row.addWidget(self.btn_banner_dismiss)
+        return banner
+
     def _build_layout(self) -> None:
         central = QWidget()
-        layout  = QHBoxLayout(central)
-        layout.setContentsMargins(6, 6, 6, 6)
+        outer   = QVBoxLayout(central)
+        outer.setContentsMargins(6, 6, 6, 6)
+        outer.setSpacing(6)
+
+        self.error_banner = self._build_error_banner()
+        outer.addWidget(self.error_banner)
+
+        layout = QHBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
+        outer.addLayout(layout, 1)
 
         self.settings_panel = SettingsPanel(self.settings)
         self.settings_panel.settings_changed.connect(self.reslice_current)
@@ -187,6 +221,7 @@ class MainWindow(QMainWindow):
         self.settings_panel.layer_split_requested.connect(self._on_layer_split)
         self.settings_panel.object_shading_pattern_changed.connect(self._on_object_shading_pattern)
         self.settings_panel.object_shading_angle_changed.connect(self._on_object_shading_angle)
+        self.settings_panel.preset_layer_states_loaded.connect(self._on_preset_layer_states_loaded)
 
         self.calibration_panel = CalibrationPanel()
         self.calibration_panel.test_selected.connect(self._generate_calibration)
@@ -210,6 +245,8 @@ class MainWindow(QMainWindow):
 
         self.printer_panel = PrinterPanel()
         self.printer_panel.start_requested.connect(self.start_plot)
+        self.printer_panel.sd_print_requested.connect(self.start_sd_print)
+        self.printer_panel.resume_interrupted_requested.connect(self.resume_interrupted_plot)
         self.printer_panel.pause_requested.connect(self._pause_plot)
         self.printer_panel.resume_requested.connect(self._resume_plot)
         self.printer_panel.cancel_requested.connect(self._cancel_plot)
@@ -686,6 +723,16 @@ class MainWindow(QMainWindow):
         self._refresh_object_sidebar()
         self._rebuild_plate(slice_mode=False, fit=False)
 
+    def _on_preset_layer_states_loaded(self, layer_states: list) -> None:
+        from src.core.presets import apply_layer_states
+        obj = self._selected_object()
+        if obj is None or not obj.raw_layers:
+            return
+        obj.history.push(obj)
+        apply_layer_states(obj.raw_layers, layer_states)
+        self._refresh_object_sidebar()
+        self._rebuild_plate(slice_mode=False, fit=False)
+
     def _on_add_custom_color_layer(self) -> None:
         obj = self._selected_object()
         if obj is None: return
@@ -913,32 +960,147 @@ class MainWindow(QMainWindow):
 
     # ---- Streaming ----
 
+    def _launch_streamer(
+        self,
+        port: str,
+        baud: int,
+        gcode_lines: List[str],
+        z_draw_mm: float,
+        z_travel_mm: float,
+        feed_z: int,
+        line_offset: int = 0,
+        preamble_len: int = 0,
+        mode: str = "usb_stream",
+        sd_filename: str = "PLOT01.GCO",
+    ) -> None:
+        self.error_banner.setVisible(False)
+        self.streamer = GCodeStreamer(
+            port=port,
+            baud_rate=baud,
+            gcode_lines=gcode_lines,
+            z_draw_mm=z_draw_mm,
+            z_travel_mm=z_travel_mm,
+            feed_z=feed_z,
+            checkpoint_mgr=self.checkpoint_mgr if mode == "usb_stream" else None,
+            line_offset=line_offset,
+            preamble_len=preamble_len,
+            mode=mode,
+            sd_filename=sd_filename,
+            parent=self,
+        )
+        self.streamer.progress_changed.connect(self.printer_panel.set_progress)
+        self.streamer.log_message.connect(self.printer_panel.append_log)
+        self.streamer.state_changed.connect(self._on_streamer_state_changed)
+        self.streamer.initial_z_pause.connect(self._show_initial_z_dialog)
+        self.streamer.pen_swap_pause.connect(self._show_pen_swap_dialog)
+        self.streamer.failed.connect(self._on_plot_failed)
+        self.streamer.sd_detached.connect(self._on_sd_detached)
+        self.streamer.start()
+
     def start_plot(self, port: str, baud: int) -> None:
         job = self._ensure_sliced_for_output()
         if job is None:
-            QMessageBox.information(self, "Start Plot", "Add an object or open Calibration first.")
+            self.show_error_banner("Add an object or open Calibration before plotting.", allow_resume=False)
             return
         if self.streamer is not None and self.streamer.isRunning():
             return
         self.settings_panel.sync_to_settings()
         gcode_lines = generate_gcode(job, self.settings, include_skirt=not self._is_calibration_mode())
-
-        self.streamer = GCodeStreamer(
-            port=port,
-            baud_rate=baud,
-            gcode_lines=gcode_lines,
+        src_name    = Path(job.source_path).name if job.source_path else "plate_job.gcode"
+        self.checkpoint_mgr.start_job(
+            src_name,
+            gcode_lines,
             z_draw_mm=self.settings.z_draw_mm,
             z_travel_mm=self.settings.z_travel_mm,
             feed_z=self.settings.feed_z,
-            parent=self,
         )
-        self.streamer.progress_changed.connect(self.printer_panel.set_progress)
-        self.streamer.log_message.connect(self.printer_panel.append_log)
-        self.streamer.state_changed.connect(self.printer_panel.set_state)
-        self.streamer.initial_z_pause.connect(self._show_initial_z_dialog)
-        self.streamer.pen_swap_pause.connect(self._show_pen_swap_dialog)
-        self.streamer.failed.connect(lambda err: QMessageBox.warning(self, "Printer Error", err))
-        self.streamer.start()
+        self._launch_streamer(
+            port, baud, gcode_lines, self.settings.z_draw_mm, self.settings.z_travel_mm, self.settings.feed_z
+        )
+
+    def start_sd_print(self, port: str, baud: int) -> None:
+        from src.hardware.sd_card import sanitize_8_3_filename
+
+        job = self._ensure_sliced_for_output()
+        if job is None:
+            self.show_error_banner("Add an object or open Calibration before uploading to SD.", allow_resume=False)
+            return
+        if self.streamer is not None and self.streamer.isRunning():
+            return
+        self.settings_panel.sync_to_settings()
+        gcode_lines = generate_gcode(job, self.settings, include_skirt=not self._is_calibration_mode())
+        src_name    = Path(job.source_path).name if job.source_path else "PLOT01"
+        sd_name     = sanitize_8_3_filename(src_name)
+        self._launch_streamer(
+            port,
+            baud,
+            gcode_lines,
+            self.settings.z_draw_mm,
+            self.settings.z_travel_mm,
+            self.settings.feed_z,
+            mode="sd_print",
+            sd_filename=sd_name,
+        )
+
+    def _on_sd_detached(self, msg: str) -> None:
+        self.printer_panel.append_log(msg)
+        self.show_error_banner(msg, allow_resume=False)
+
+    def resume_interrupted_plot(self, port: str, baud: int, confirm_z: bool = False) -> None:
+        if self.streamer is not None and self.streamer.isRunning():
+            return
+        loaded = self.checkpoint_mgr.load_interrupted()
+        if loaded is None:
+            self.show_error_banner("No interrupted plot checkpoint found to resume.", allow_resume=False)
+            return
+        cp, orig_lines = loaded
+        resume_lines, resume_idx = build_resume_gcode(cp, orig_lines, confirm_z=confirm_z)
+        preamble_len = len(resume_lines) - len(
+            [ln for ln in orig_lines[resume_idx:] if ln.strip() != ";;PLOTTER_INITIAL_Z_PAUSE;;"]
+        )
+        self.printer_panel.append_log(
+            f"Resuming {cp.source_name} from line {resume_idx} / {cp.total_lines} ({cp.percent_complete:.1f}%)..."
+        )
+        self.checkpoint_mgr.checkpoint.status = "running"
+        self.checkpoint_mgr.flush_now()
+        self._launch_streamer(
+            port,
+            baud,
+            resume_lines,
+            cp.pen_down_z,
+            cp.pen_up_z,
+            int(cp.feed_z),
+            line_offset=resume_idx,
+            preamble_len=max(0, preamble_len),
+        )
+
+    def show_error_banner(self, message: str, allow_resume: bool = True) -> None:
+        """Display non-modal in-window alert without stealing OS window focus."""
+        self.error_banner_label.setText(message)
+        has_cp = allow_resume and (self.checkpoint_mgr.load_interrupted() is not None)
+        self.btn_banner_resume.setVisible(has_cp)
+        self.error_banner.setVisible(True)
+
+    def _on_plot_failed(self, err: str) -> None:
+        self.printer_panel.append_log(f"Printer Error: {err}")
+        self._refresh_resume_ui()
+        self.show_error_banner(f"Printer Error: {err}", allow_resume=True)
+
+    def _on_banner_resume_clicked(self) -> None:
+        port = self.printer_panel.selected_port()
+        baud = self.printer_panel.selected_baud()
+        if port:
+            self.resume_interrupted_plot(port, baud, self.printer_panel.chk_confirm_z.isChecked())
+
+    def _refresh_resume_ui(self) -> None:
+        loaded = self.checkpoint_mgr.load_interrupted()
+        self.printer_panel.set_resumable_checkpoint(loaded[0] if loaded is not None else None)
+
+    def _on_streamer_state_changed(self, state: str) -> None:
+        self.printer_panel.set_state(state)
+        self.canvas.set_plotting_active(state in ("running", "paused"))
+        if state in ("idle", "finished", "error"):
+            self._refresh_resume_ui()
 
     def _show_initial_z_dialog(self, current_z: float) -> None:
         if self.streamer is None: return
@@ -1011,8 +1173,12 @@ class MainWindow(QMainWindow):
             self.streamer.emergency_stop()
 
     def closeEvent(self, event) -> None:
+        if self.streamer is not None and self.streamer.isRunning():
+            self.streamer.request_cancel()
+            self.streamer.wait(2000)
         self._cleanup_worker(self._trace_worker)
         self._cleanup_worker(self._slice_worker)
         self._trace_worker = None
         self._slice_worker = None
+        self.streamer      = None
         super().closeEvent(event)
