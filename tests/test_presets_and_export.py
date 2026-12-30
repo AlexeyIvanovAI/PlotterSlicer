@@ -40,12 +40,14 @@ class TestTracingPresets(unittest.TestCase):
     def test_builtin_photo_portrait_exact_values(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             presets = load_tracing_presets(Path(tmp) / "missing.json")
-        self.assertIn("Photo Portrait", presets)
-        self.assertIn("Colour Anime", presets)
-        self.assertIn("Black & White Manga", presets)
+        self.assertIn("default", presets)
+        self.assertIn("Photo Portrait (alpha)", presets)
+        self.assertIn("Colour Anime (alpha)", presets)
+        self.assertNotIn("Black & White Manga", presets)
+        self.assertNotIn("doublecats", presets)
 
         s = PlotterSettings()
-        pat, ang = apply_preset_dict(s, presets["Photo Portrait"])
+        pat, ang = apply_preset_dict(s, presets["Photo Portrait (alpha)"])
         self.assertFalse(s.remove_background)
         self.assertTrue(s.pass_neural_ink)
         self.assertTrue(s.pass_opencv_ink)
@@ -93,7 +95,7 @@ class TestTracingPresets(unittest.TestCase):
             self.assertEqual(pat, "cross_hatch")
             self.assertAlmostEqual(ang, 30.0)
 
-            removed_builtin, _ = delete_tracing_preset("Photo Portrait", cfg)
+            removed_builtin, _ = delete_tracing_preset("Photo Portrait (alpha)", cfg)
             self.assertFalse(removed_builtin)
 
             removed_custom, after = delete_tracing_preset("My Pet Ink", cfg)
@@ -122,38 +124,58 @@ class TestTracingPresets(unittest.TestCase):
             self.assertAlmostEqual(ang, 60.0)
 
     def test_repo_user_config_loads_tuned_defaults(self) -> None:
-        s = PlotterSettings()
-        self.assertTrue(load_user_config(s, DEFAULT_CONFIG_PATH))
-        self.assertAlmostEqual(s.print_width_mm, 150.3)
-        self.assertAlmostEqual(s.print_height_mm, 180.3)
-        self.assertAlmostEqual(s.z_draw_mm, 1.4)
-        self.assertAlmostEqual(s.z_travel_mm, 1.8)
-        self.assertTrue(s.lock_image)
-        self.assertTrue(s.lock_boundary)
+        import json
 
-    def test_doublecats_preset_loads_and_slices(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "user_config.json"
+            cfg.write_text(
+                json.dumps({
+                    "bed_scaling": {
+                        "print_width_mm": 150.3,
+                        "print_height_mm": 180.3,
+                        "lock_image": True,
+                        "lock_boundary": True,
+                    },
+                    "pen_speeds": {
+                        "z_draw_mm": 1.4,
+                        "z_travel_mm": 1.8,
+                    },
+                }),
+                encoding="utf-8",
+            )
+            s = PlotterSettings()
+            self.assertTrue(load_user_config(s, cfg))
+            self.assertAlmostEqual(s.print_width_mm, 150.3)
+            self.assertAlmostEqual(s.print_height_mm, 180.3)
+            self.assertAlmostEqual(s.z_draw_mm, 1.4)
+            self.assertAlmostEqual(s.z_travel_mm, 1.8)
+            self.assertTrue(s.lock_image)
+            self.assertTrue(s.lock_boundary)
+            # Absent keys retain PlotterSettings defaults cleanly
+            self.assertAlmostEqual(s.bed_width_mm, 200.0)
+
+    def test_default_preset_loads_and_slices(self) -> None:
         import numpy as np
         from src.core.plate import BedObject, build_plate_job, init_object_placement
         from src.core.presets import get_builtin_presets
         from src.vision.raster_tracer import trace_raster_image
 
         presets = get_builtin_presets()
-        self.assertIn("doublecats", presets)
+        self.assertIn("default", presets)
         s = PlotterSettings()
-        pat, ang = apply_preset_dict(s, presets["doublecats"])
-        self.assertTrue(s.remove_background)
+        pat, ang = apply_preset_dict(s, presets["default"])
+        self.assertFalse(s.remove_background)
         self.assertTrue(s.pass_photo_engraving)
         self.assertEqual(pat, SHADING_SERPENTINE)
         self.assertAlmostEqual(ang, 45.0)
-        self.assertAlmostEqual(s.dark_fill_spacing_mm, 1.10)
+        self.assertAlmostEqual(s.dark_fill_spacing_mm, 1.50)
 
-        # Synthetic backlit dual-tone image (dark left subject + mid-tone right subject).
         rgb = np.full((120, 160, 3), 240, dtype=np.uint8)
         rgb[20:100, 15:70] = (15, 15, 15)
         rgb[45:55, 30:40] = (140, 210, 90)
         rgb[25:100, 90:145] = (180, 130, 90)
         layers = trace_raster_image("", s, rgb_override=rgb)
-        obj = BedObject(1, "doublecats_test", "mem://cats", True, auto_bw=True, raw_layers=layers)
+        obj = BedObject(1, "default_test", "mem://cats", True, auto_bw=True, raw_layers=layers)
         init_object_placement(obj, s)
         job, _, _ = build_plate_job([obj], s, slice_mode=True)
         self.assertGreater(len(job.layers), 0)

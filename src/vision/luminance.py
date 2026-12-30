@@ -67,21 +67,46 @@ def apply_foreground_luminance_to_rgb(
     return out
 
 
+def weighted_rgb_to_gray_f32(
+    rgb: np.ndarray,
+    r_weight: float = 0.299,
+    g_weight: float = 0.587,
+    b_weight: float = 0.114,
+    normalize: bool = True,
+) -> np.ndarray:
+    """Convert RGB image to float32 grayscale [0..255] using configurable channel weights."""
+    if rgb.ndim == 2:
+        return np.clip(rgb.astype(np.float32), 0.0, 255.0)
+    rw = max(0.0, float(r_weight))
+    gw = max(0.0, float(g_weight))
+    bw = max(0.0, float(b_weight))
+    total = rw + gw + bw
+    if normalize:
+        if total <= 1e-6:
+            rw, gw, bw = 0.299, 0.587, 0.114
+        else:
+            rw, gw, bw = rw / total, gw / total, bw / total
+    return np.clip(
+        rgb[:, :, 0].astype(np.float32) * rw
+        + rgb[:, :, 1].astype(np.float32) * gw
+        + rgb[:, :, 2].astype(np.float32) * bw,
+        0.0,
+        255.0,
+    )
+
+
 def preprocess_art_luminance(
     rgb: np.ndarray,
     settings: PlotterSettings,
     fg_mask: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Build (processed_luma, raw_luma) with RGB weights, CLAHE, unsharp mask, and shadow lift."""
-    rw = max(0.0, float(settings.art_r_weight))
-    gw = max(0.0, float(settings.art_g_weight))
-    bw = max(0.0, float(settings.art_b_weight))
-    raw_f = np.clip(
-        rgb[:, :, 0].astype(np.float32) * rw
-        + rgb[:, :, 1].astype(np.float32) * gw
-        + rgb[:, :, 2].astype(np.float32) * bw,
-        0.0,
-        255.0,
+    raw_f = weighted_rgb_to_gray_f32(
+        rgb,
+        r_weight=settings.art_r_weight,
+        g_weight=settings.art_g_weight,
+        b_weight=settings.art_b_weight,
+        normalize=False,
     )
     raw_luma = (raw_f / 255.0).astype(np.float32)
     raw_u8 = np.clip(np.round(raw_f), 0, 255).astype(np.uint8)
@@ -214,12 +239,18 @@ def _extract_black_holes(
 
 
 def extract_deep_blacks_layer_and_mask(
-    rgb: np.ndarray, settings: PlotterSettings, start_rid: int = 1
+    rgb: np.ndarray,
+    settings: PlotterSettings,
+    start_rid: int = 1,
+    r_weight: float = 0.299,
+    g_weight: float = 0.587,
+    b_weight: float = 0.114,
 ) -> Tuple[Optional[ColourLayer], Optional[np.ndarray]]:
     """Extract pitch-black pixels (< black_fill_cutoff) into a cross-hatch layer + mask."""
     from src.vision.cel_color import _region_pole
 
-    raw_gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    gray_f   = weighted_rgb_to_gray_f32(rgb, r_weight=r_weight, g_weight=g_weight, b_weight=b_weight, normalize=True)
+    raw_gray = np.clip(np.round(gray_f), 0, 255).astype(np.uint8)
     smooth   = cv2.bilateralFilter(raw_gray, d=5, sigmaColor=25, sigmaSpace=25)
     cutoff   = max(10, min(140, int(settings.black_fill_cutoff)))
     mask     = (smooth < cutoff).astype(np.uint8) * 255

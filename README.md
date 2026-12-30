@@ -79,10 +79,10 @@ That spits out the executable under `dist/PlotterSlicer/` (or `dist/PlotterSlice
 ## First Plot in 5 Steps
 
 1. **Load a File:** Click `Open SVG / Image` to drop your artwork onto the 200x200 mm bed.
-2. **Trace It:** In the `Objects` tab, pick a preset like `Photo Portrait` or toggle the trace passes you want, then click `Re-Trace Image`.
+2. **Trace It:** In the `Objects` tab, pick a preset (starts on `default`) or toggle the trace passes you want, then click `Trace Image` (or let `Auto-trace before Slice` run it automatically when you click `Slice`).
 3. **Check Bed and Pen Heights:** In the `Global` tab, check your bed size, printable box, `Z_DRAW` (pen down height, default `1.4 mm`), and `Z_TRAVEL` (pen lift height, default `10.0 mm`).
 4. **Slice:** Hit `Slice` to clip everything to the printable area, generate the shading, sort paths by nearest neighbour, and see the estimated plot time.
-5. **Plot:** Pick your USB port and click `Start Plot` to stream live, or click `Export G-Code` to save a `.gcode` file for your SD card.
+5. **Plot:** Pick your USB port and click `Start Plot (USB)` to stream live (direct USB serial streaming is the active workflow right now while SD card upload mode is temporarily paused; `Export G-Code` also saves a `.gcode` file).
 
 ## Project Layout and License
 

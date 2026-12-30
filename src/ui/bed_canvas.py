@@ -9,6 +9,7 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QContextMenuEvent,
+    QImage,
     QMouseEvent,
     QPainter,
     QPainterPath,
@@ -77,7 +78,12 @@ class BedCanvas(QGraphicsView):
         self._drag_start_bed: Point2D                          = (0.0, 0.0)
         self._drag_anchor:    Point2D                          = (0.0, 0.0)
         self._orig_art_rect:  Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
-        self._orig_bnd_rect:  Tuple[float, float, float, float] = (25.0, 25.0, 150.0, 150.0)
+        self._orig_bnd_rect:   Tuple[float, float, float, float] = (25.0, 25.0, 150.0, 150.0)
+        self._untraced_previews: list                            = []
+
+    def set_untraced_previews(self, previews: list) -> None:
+        self._untraced_previews = list(previews)
+        self._pixmap_key = None
 
     def set_plotting_active(self, active: bool) -> None:
         """Use software viewport while plotting to avoid GL context-loss crashes."""
@@ -533,6 +539,11 @@ class BedCanvas(QGraphicsView):
         painter.setRenderHint(QPainter.Antialiasing, False)
         painter.scale(scale, scale)
         self._paint_bed_grid(painter, bw, bh)
+        if self._prepare_mode and self._untraced_previews:
+            for (x0, y0, x1, y1), rgb in self._untraced_previews:
+                h, w = rgb.shape[:2]
+                qimg = QImage(rgb.data, w, h, int(rgb.strides[0]), QImage.Format_RGB888)
+                painter.drawImage(QRectF(x0, bh - y1, x1 - x0, y1 - y0), qimg)
         if job is not None:
             self._paint_job_to_painter(painter, job, settings, bh)
         painter.end()

@@ -1,5 +1,5 @@
 # @author Alexey Ivanov
 """Application version and GitHub repository metadata."""
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 GITHUB_REPO = "AlexeyIvanovAI/PlotterSlicer"

@@ -81,6 +81,8 @@ class SettingsPanel(QWidget):
     settings_changed           = Signal()
     sidebar_width_changed      = Signal(int)
     retrace_requested          = Signal()
+    raster_settings_changed    = Signal()
+    preset_applied             = Signal(str)
     layers_changed             = Signal()
     cbn_palette_changed        = Signal()
     cbn_merge_requested        = Signal(int)
@@ -145,6 +147,8 @@ class SettingsPanel(QWidget):
         self.tabs.currentChanged.connect(self._on_tab_changed)
         root.addWidget(self.tabs)
         self._on_tab_changed(self.tabs.currentIndex())
+        if "default" in self._tracing_presets:
+            self.apply_preset_by_name("default")
 
     def preferred_width_for_tab(self, idx: int) -> int:
         """Compute a compact sidebar width that fits the active tab without horizontal scrolling."""
@@ -244,7 +248,8 @@ class SettingsPanel(QWidget):
 
         self.chk_auto_home        = QCheckBox("Auto Home (G28 / $H)")
         self.chk_disable_steppers = QCheckBox("Disable Steppers at End (M84)")
-        self.chk_pen_pause        = QCheckBox("Pen Change Pause (M0)")
+        self.chk_pen_pause        = QCheckBox("Pen Change Pause (Host)")
+        self.chk_pen_pause.setToolTip("Pause between distinct pen colours on the host streamer (no M0/M600)")
         self.chk_dwell            = QCheckBox("Dwell After Pen Drop")
         self.chk_auto_home.setChecked(self._settings.gcode_auto_home)
         self.chk_disable_steppers.setChecked(self._settings.gcode_disable_steppers)
@@ -357,7 +362,8 @@ class SettingsPanel(QWidget):
 
         self._tracing_presets = load_tracing_presets()
         self.preset_combo = QComboBox()
-        self._refresh_preset_combo()
+        self._refresh_preset_combo(select_name="default")
+        self.preset_combo.currentIndexChanged.connect(self._on_preset_combo_changed)
         vbox.addWidget(self.preset_combo)
 
         preset_row = QHBoxLayout()
@@ -458,8 +464,10 @@ class SettingsPanel(QWidget):
         self.chk_ignore_white = QCheckBox("Skip White / Highlights")
         self.chk_ignore_white.setChecked(self._settings.raster_ignore_white)
 
-        self.btn_retrace = ProgressButton("Re-Trace Image")
+        self.btn_retrace = ProgressButton("Trace Image")
         self.btn_retrace.clicked.connect(self._on_retrace)
+
+        self._connect_raster_dirty_signals()
 
         form.addRow("Subject Cutoff:", self.bg_cutoff)
         form.addRow("Photo Levels:", self.photo_levels)
@@ -1159,7 +1167,47 @@ class SettingsPanel(QWidget):
         saved_layers = preset.get("layer_states")
         if isinstance(saved_layers, list) and saved_layers:
             self.preset_layer_states_loaded.emit(saved_layers)
+        self.btn_retrace.setToolTip("Preset applied - click Trace Image")
+        self.preset_applied.emit(name)
         return True
+
+    def _connect_raster_dirty_signals(self) -> None:
+        chks = (
+            self.chk_remove_bg, self.chk_pass_neural, self.chk_pass_opencv,
+            self.chk_pass_shadows, self.chk_pass_color, self.chk_pass_cbn,
+            self.chk_pass_photo, self.chk_pass_flow, self.chk_pass_wave,
+            self.chk_pass_spiral, self.chk_pass_topo, self.chk_photo_detail,
+            self.chk_auto_lum_density, self.chk_force_blacks, self.chk_art_clahe,
+            self.chk_ignore_white,
+        )
+        for chk in chks:
+            chk.toggled.connect(self._on_raster_setting_modified)
+        sliders = (
+            self.black_cutoff, self.ink_protect, self.flow_length, self.flow_smooth,
+            self.flow_density, self.wave_spacing, self.wave_amp, self.wave_edge_lock,
+            self.spiral_spacing, self.spiral_amp, self.topo_levels, self.topo_smooth,
+            self.art_shadow_lift, self.art_unsharp, self.bright_suppress,
+            self.line_sens, self.line_tex_clean, self.raster_colors, self.raster_smooth,
+        )
+        for sl in sliders:
+            sl.value_committed.connect(self._on_raster_setting_modified)
+        spins = (
+            self.bg_cutoff, self.photo_levels, self.art_r_spin, self.art_g_spin,
+            self.art_b_spin, self.potrace_turd, self.potrace_alpha, self.chroma_weight,
+            self.white_cutoff, self.raster_min_area, self.raster_eps,
+        )
+        for sp in spins:
+            sp.valueChanged.connect(self._on_raster_setting_modified)
+
+    def _on_raster_setting_modified(self, *_args) -> None:
+        self.sync_to_settings()
+        self.btn_retrace.setToolTip("Settings changed - click Trace Image")
+        self.raster_settings_changed.emit()
+
+    def _on_preset_combo_changed(self, _index: int) -> None:
+        name = str(self.preset_combo.currentData() or "")
+        if name:
+            self.apply_preset_by_name(name)
 
     def _on_apply_preset_clicked(self) -> None:
         name = str(self.preset_combo.currentData() or "")
@@ -1222,4 +1270,4 @@ class SettingsPanel(QWidget):
         self._refresh_preset_combo()
 
     def _apply_photo_portrait_preset(self) -> None:
-        self.apply_preset_by_name("Photo Portrait")
+        self.apply_preset_by_name("Photo Portrait (alpha)")

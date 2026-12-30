@@ -17,7 +17,7 @@ from src.vision.raster_tracer import _load_rgb_array, trace_raster_image
 class ProgressButton(QPushButton):
     """PushButton that doubles as a live 0-100% painted progress bar during tracing."""
 
-    def __init__(self, idle_text: str = "Re-Trace Image", parent=None):
+    def __init__(self, idle_text: str = "Trace Image", parent=None):
         super().__init__(idle_text, parent)
         self._idle_text = idle_text
         self._progress  = 0

@@ -2,11 +2,12 @@
 """Main OrcaSlicer-inspired Qt6 window with multi-object plate, Global/Objects sidebar, and TraceWorker."""
 
 from pathlib import Path
-from typing import List, Optional, Set
+from typing import List, Optional, Set, Tuple
 
 from PySide6.QtCore import QPoint, QTimer, Qt
 from PySide6.QtGui import QAction, QColor, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (
+    QCheckBox,
     QColorDialog,
     QFileDialog,
     QFrame,
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QStackedWidget,
     QToolBar,
@@ -40,6 +42,7 @@ from src.slicer.calibration import generate_calibration_job
 from src.ui.bed_canvas import BedCanvas
 from src.ui.calibration_tab import CalibrationPanel
 from src.ui.image_editor import ImageEditorDialog
+from src.ui.import_worker import ImportWorker
 from src.ui.pen_swap_dialog import PenSwapDialog
 from src.ui.printer_panel import PrinterPanel
 from src.ui.settings_panel import SettingsPanel
@@ -70,16 +73,20 @@ class MainWindow(QMainWindow):
         self.selected_obj_id: Optional[int]           = None
         self._next_obj_id:    int                     = 1
         self._pending_center: Set[int]                = set()
+        self._import_worker:  Optional[ImportWorker]  = None
         self._trace_worker:   Optional[TraceWorker]   = None
         self._slice_worker:   Optional[SliceWorker]   = None
+        self._trace_queue:    List[int]               = []
+        self._pending_slice_after_trace: bool         = False
         self._last_hits_sig:  Optional[tuple]         = None
         self.slicer_job:      Optional[PlotJob]       = None
         self.calibration_job: Optional[PlotJob]       = None
         self.streamer:        Optional[GCodeStreamer] = None
         # TODO: SD card workflow disabled for now
         # self._sd_list_worker: Optional[SdListWorker]  = None
-        self.is_sliced:       bool                    = False
-        self.checkpoint_mgr                           = PlotCheckpointManager()
+        self.is_sliced:            bool                                   = False
+        self._pending_after_slice: Optional[Tuple[str, Optional[tuple]]] = None
+        self.checkpoint_mgr                                               = PlotCheckpointManager()
 
         self._build_toolbar()
         self._build_layout()
@@ -151,6 +158,11 @@ class MainWindow(QMainWindow):
         self.btn_slice.clicked.connect(self.slice_current)
         tb.addWidget(self.btn_slice)
 
+        self.chk_auto_trace_before_slice = QCheckBox("Auto-trace before Slice")
+        self.chk_auto_trace_before_slice.setChecked(True)
+        self.chk_auto_trace_before_slice.setStyleSheet("padding-left: 6px;")
+        tb.addWidget(self.chk_auto_trace_before_slice)
+
         self.mode_badge = QLabel(" PREPARE ")
         self.mode_badge.setStyleSheet("color: #F59E0B; font-weight: bold; padding-left: 6px;")
         tb.addWidget(self.mode_badge)
@@ -194,6 +206,8 @@ class MainWindow(QMainWindow):
         self.settings_panel = SettingsPanel(self.settings)
         self.settings_panel.settings_changed.connect(self.reslice_current)
         self.settings_panel.retrace_requested.connect(self.retrace_current)
+        self.settings_panel.raster_settings_changed.connect(self._on_raster_dirty)
+        self.settings_panel.preset_applied.connect(self._on_raster_dirty)
         self.settings_panel.layers_changed.connect(self.apply_layer_changes)
         self.settings_panel.cbn_palette_changed.connect(self._on_cbn_palette_changed)
         self.settings_panel.cbn_merge_requested.connect(self._on_cbn_merge)
@@ -264,6 +278,11 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
     def _build_statusbar(self) -> None:
+        self.import_progress = QProgressBar()
+        self.import_progress.setRange(0, 100)
+        self.import_progress.setFixedWidth(210)
+        self.import_progress.setVisible(False)
+        self.statusBar().addWidget(self.import_progress)
         self.stats_label = QLabel("No objects on plate.")
         self.statusBar().addPermanentWidget(self.stats_label)
 
@@ -337,6 +356,8 @@ class MainWindow(QMainWindow):
         self.settings_panel.populate_layers(obj.raw_layers if obj is not None else [])
 
     def _rebuild_plate(self, slice_mode: bool = False, fit: bool = False) -> None:
+        if not slice_mode:
+            self._pending_after_slice = None
         self._set_slice_state(slice_mode)
         if not self.objects:
             self.slicer_job = None
@@ -350,6 +371,13 @@ class MainWindow(QMainWindow):
         job, obj_bounds, hits = build_plate_job(self.objects, self.settings, slice_mode=slice_mode)
         self.slicer_job       = job
         lock_map              = {o.object_id: o.locked for o in self.objects}
+        previews = [
+            (obj_bounds[o.object_id], o.edited_rgb if o.edited_rgb is not None else o.preview_rgb)
+            for o in self.objects
+            if o.visible and o.is_raster and not o.raw_layers and o.object_id in obj_bounds
+            and (o.edited_rgb is not None or o.preview_rgb is not None)
+        ] if not slice_mode else []
+        self.canvas.set_untraced_previews(previews)
         self.canvas.set_plate_objects(obj_bounds, self.selected_obj_id, lock_map)
         hits_sig = tuple(
             (o.object_id, o.visible, round(o.center_x_mm, 3), round(o.center_y_mm, 3), round(o.scale, 4), len(hits))
@@ -459,10 +487,13 @@ class MainWindow(QMainWindow):
 
     def delete_selected_object(self) -> None:
         if self.selected_obj_id is None: return
+        self._trace_queue.clear()
+        self._pending_slice_after_trace = False
         removed = self._find_object(self.selected_obj_id)
         if removed is not None:
             removed.history.clear()
-            removed.edited_rgb = None
+            removed.edited_rgb  = None
+            removed.preview_rgb = None
         self.objects = [o for o in self.objects if o.object_id != self.selected_obj_id]
         self.selected_obj_id = self.objects[-1].object_id if self.objects else None
         if not self.objects:
@@ -511,6 +542,15 @@ class MainWindow(QMainWindow):
         self._trace_worker.failed.connect(self._on_trace_failed)
         self._trace_worker.start()
 
+    def _on_raster_dirty(self, *_args) -> None:
+        obj = self._selected_object()
+        if obj is None or not obj.is_raster:
+            return
+        obj.trace_dirty = True
+        self._pending_slice_after_trace = False
+        self._trace_queue.clear()
+        self.statusBar().showMessage("Settings changed - click Trace Image", 4000)
+
     def _open_image_editor(self) -> None:
         obj = self._selected_object()
         if obj is None or not obj.is_raster:
@@ -521,8 +561,10 @@ class MainWindow(QMainWindow):
         if dlg.exec() == ImageEditorDialog.Accepted:
             obj.history.push(obj)
             obj.edited_rgb = dlg.result_rgb()
+            obj.trace_dirty = True
             self._refresh_object_sidebar()
-            self._start_trace_worker(obj, center_on_finish=False)
+            self._rebuild_plate(slice_mode=False, fit=False)
+            self.statusBar().showMessage("Image edited - click Trace Image", 4000)
 
     def _reset_object_image(self) -> None:
         obj = self._selected_object()
@@ -530,8 +572,10 @@ class MainWindow(QMainWindow):
             return
         obj.history.push(obj)
         obj.edited_rgb = None
+        obj.trace_dirty = True
         self._refresh_object_sidebar()
-        self._start_trace_worker(obj, center_on_finish=False)
+        self._rebuild_plate(slice_mode=False, fit=False)
+        self.statusBar().showMessage("Image reset - click Trace Image", 4000)
 
     def _open_vector_editor(self) -> None:
         obj = self._selected_object()
@@ -557,47 +601,100 @@ class MainWindow(QMainWindow):
         self.printer_panel.append_log(f"Saved {label} defaults to {path.name}.")
         self.statusBar().showMessage(f"Saved {label} defaults to {path.name}", 3500)
 
+    def _start_next_queued_trace(self) -> bool:
+        while self._trace_queue:
+            next_id = self._trace_queue.pop(0)
+            nxt = self._find_object(next_id)
+            if nxt is not None and nxt.is_raster:
+                self._start_trace_worker(nxt, center_on_finish=(not nxt.raw_layers))
+                return True
+        return False
+
     def _on_trace_finished(self, obj_id: int, raw_layers: list, cbn_doc: object) -> None:
         obj = self._find_object(obj_id)
         if obj is None:
             self.settings_panel.btn_retrace.reset_idle()
+            self._trace_queue.clear()
+            self._pending_slice_after_trace = False
             return
         if not raw_layers and obj.raw_layers:
             self.printer_panel.append_log(f"Warning: trace returned 0 layers for {obj.name}; keeping existing layers.")
             self.settings_panel.btn_retrace.reset_idle()
+            self._trace_queue.clear()
+            self._pending_slice_after_trace = False
             return
-        obj.raw_layers = raw_layers
-        obj.cbn_doc    = cbn_doc
+        obj.raw_layers  = raw_layers
+        obj.cbn_doc     = cbn_doc
+        obj.trace_dirty = False
         if obj_id in self._pending_center:
             self._pending_center.discard(obj_id)
             init_object_placement(obj, self.settings)
         self._refresh_object_sidebar()
         self._rebuild_plate(slice_mode=False, fit=len(self.objects) == 1)
-        self.printer_panel.append_log(f"Ready: {obj.name} (Prepare). Click Slice when ready.")
+        self.printer_panel.append_log(f"Traced: {obj.name} ({len(raw_layers)} layers).")
+
+        if self._start_next_queued_trace():
+            return
         QTimer.singleShot(600, self.settings_panel.btn_retrace.reset_idle)
+        if self._pending_slice_after_trace:
+            self._pending_slice_after_trace = False
+            self.slice_current()
 
     def _on_trace_failed(self, _obj_id: int, err: str) -> None:
+        self._trace_queue.clear()
+        self._pending_slice_after_trace = False
+        self._pending_after_slice = None
         self.settings_panel.btn_retrace.reset_idle()
         self.printer_panel.append_log(f"Trace error (existing layers preserved): {err}")
         QMessageBox.critical(self, "Trace Error", f"Failed to trace file:\n{err}")
 
-    def load_file(self, path: str) -> None:
-        self.settings_panel.sync_to_settings()
-        ext = Path(path).suffix.lower()
-        if ext != ".svg":
-            from src.vision.potrace_vectorizer import is_potrace_available
-            if not is_potrace_available():
-                self.printer_panel.append_log("Warning: 'potrace' not installed (using fallback tracer).")
+    def _on_import_progress(self, pct: int, msg: str) -> None:
+        self.import_progress.setVisible(True)
+        self.import_progress.setValue(max(0, min(100, int(pct))))
+        self.import_progress.setFormat(f"{int(pct)}% - {msg}")
+        self.statusBar().showMessage(msg)
 
+    def _on_import_finished(self, obj: BedObject, meta: dict) -> None:
+        self.import_progress.setValue(100)
+        self.objects.append(obj)
+        self.selected_obj_id = obj.object_id
+        self._refresh_object_sidebar()
+        self._rebuild_plate(slice_mode=False, fit=len(self.objects) == 1)
+        self.import_progress.setVisible(False)
+        if meta.get("is_raster"):
+            self.printer_panel.append_log(f"Imported {obj.name} (preview ready). Click Trace Image or Slice.")
+            self.statusBar().showMessage(f"Imported {obj.name} - click Trace Image", 4500)
+        else:
+            self.printer_panel.append_log(f"Imported SVG {obj.name} ({meta.get('layers', 0)} layers).")
+            self.statusBar().showMessage(f"Imported {obj.name}", 3500)
+
+    def _on_import_failed(self, err: str) -> None:
+        self.import_progress.setVisible(False)
+        self.import_progress.setValue(0)
+        self.printer_panel.append_log(f"Import error: {err}")
+        self.statusBar().showMessage(f"Import failed: {err}", 5000)
+        QMessageBox.critical(self, "Import Error", f"Failed to load file:\n{err}")
+
+    def load_file(self, path: str) -> None:
+        if self._import_worker is not None and self._import_worker.isRunning():
+            self.printer_panel.append_log("Import already in progress; please wait.")
+            return
+        self.settings_panel.sync_to_settings()
+        self._cleanup_worker(self._import_worker)
         oid = self._next_obj_id
         self._next_obj_id += 1
-        obj = BedObject(object_id=oid, name=Path(path).name, source_path=path, is_raster=(ext != ".svg"))
-        self.objects.append(obj)
-        self.selected_obj_id = oid
-        self._refresh_object_sidebar()
-        self._start_trace_worker(obj, center_on_finish=True)
+        self.import_progress.setVisible(True)
+        self.import_progress.setValue(0)
+        self.import_progress.setFormat("0% - Starting import...")
+        self._import_worker = ImportWorker(oid, path, self.settings, parent=self)
+        self._import_worker.progress.connect(self._on_import_progress)
+        self._import_worker.finished_import.connect(self._on_import_finished)
+        self._import_worker.failed.connect(self._on_import_failed)
+        self._import_worker.start()
 
     def retrace_current(self) -> None:
+        self._trace_queue.clear()
+        self._pending_slice_after_trace = False
         self.settings_panel.sync_to_settings()
         obj = self._selected_object()
         if obj is None: return
@@ -851,6 +948,16 @@ class MainWindow(QMainWindow):
         if not self.objects: return
         if self._slice_worker is not None and self._slice_worker.isRunning():
             return
+        if self.chk_auto_trace_before_slice.isChecked():
+            dirty = [o for o in self.objects if o.visible and o.is_raster and (o.trace_dirty or not o.raw_layers)]
+            if dirty:
+                if self._trace_worker is not None and self._trace_worker.isRunning():
+                    return
+                self._trace_queue = [o.object_id for o in dirty[1:]]
+                self._pending_slice_after_trace = True
+                self.printer_panel.append_log(f"Auto-tracing {len(dirty)} object(s) before Slice...")
+                self._start_trace_worker(dirty[0], center_on_finish=(not dirty[0].raw_layers))
+                return
         self._cleanup_worker(self._slice_worker)
         self.btn_slice.setEnabled(False)
         self.btn_slice.setText("Slicing...")
@@ -877,8 +984,17 @@ class MainWindow(QMainWindow):
                 f"Layers: {enabled_cnt}/{len(job.layers)}  |  Draw: {est.draw_mm:.1f} mm  |  Z-Lifts: {est.z_lifts}"
             )
         self.printer_panel.append_log(f"Sliced plate ({len(self.objects)} object(s), clipped & optimized).")
+        pending = self._pending_after_slice
+        self._pending_after_slice = None
+        if pending is not None:
+            action, payload = pending
+            if action == "plot" and payload is not None:
+                self.start_plot(payload[0], payload[1])
+            elif action == "export":
+                self.export_gcode_dialog()
 
     def _on_slice_failed(self, err: str) -> None:
+        self._pending_after_slice = None
         self.btn_slice.setEnabled(True)
         self.btn_slice.setText("Slice")
         self.stats_label.setText(f"Slice failed: {err}")
@@ -929,23 +1045,24 @@ class MainWindow(QMainWindow):
             f"Layers: {enabled_cnt}/{len(job.layers)}  |  Draw: {est.draw_mm:.1f} mm  |  Z-Lifts: {est.z_lifts}"
         )
 
-    def _ensure_sliced_for_output(self) -> Optional[PlotJob]:
-        if not self._is_calibration_mode() and not self.is_sliced and self.objects:
-            self.settings_panel.sync_to_settings()
-            self._cleanup_worker(self._slice_worker)
-            self._slice_worker = None
-            job, obj_bounds, hits = build_plate_job(self.objects, self.settings, slice_mode=True)
-            self.slicer_job = job
-            self._set_slice_state(True)
-            lock_map = {o.object_id: o.locked for o in self.objects}
-            self.canvas.set_plate_objects(obj_bounds, self.selected_obj_id, lock_map)
-            self.canvas.set_region_hit_polys(hits)
-            self.canvas.render_job(self.slicer_job, self.settings, fit=False)
-            self._update_stats()
-        return self._active_job()
+    def _request_slice_then(self, action: str, payload: Optional[tuple] = None) -> bool:
+        """Queue a post-slice action and start SliceWorker if plate is unsliced; return True if deferred."""
+        if self._is_calibration_mode() or self.is_sliced or not self.objects:
+            return False
+        self._pending_after_slice = (action, payload)
+        if self._slice_worker is not None and self._slice_worker.isRunning():
+            return True
+        self.slice_current()
+        return True
 
     def export_gcode_dialog(self) -> None:
-        job = self._ensure_sliced_for_output()
+        if not self._is_calibration_mode() and not self.objects:
+            QMessageBox.information(self, "Export G-code", "Add an object or open Calibration first.")
+            return
+        if self._request_slice_then("export"):
+            self.printer_panel.append_log("Slicing plate before exporting G-code...")
+            return
+        job = self._active_job()
         if job is None:
             QMessageBox.information(self, "Export G-code", "Add an object or open Calibration first.")
             return
@@ -1034,7 +1151,13 @@ class MainWindow(QMainWindow):
     def start_plot(self, port: str, baud: int) -> None:
         if self.streamer is not None and self.streamer.isRunning():
             return
-        job = self._ensure_sliced_for_output()
+        if not self._is_calibration_mode() and not self.objects:
+            self.show_error_banner("Add an object or open Calibration before plotting.", allow_resume=False)
+            return
+        if self._request_slice_then("plot", (port, baud)):
+            self.printer_panel.append_log("Slicing plate before starting plot...")
+            return
+        job = self._active_job()
         if job is None:
             self.show_error_banner("Add an object or open Calibration before plotting.", allow_resume=False)
             return
@@ -1219,9 +1342,11 @@ class MainWindow(QMainWindow):
         if self.streamer is not None and self.streamer.isRunning():
             self.streamer.request_cancel()
             self.streamer.wait(2000)
+        self._cleanup_worker(self._import_worker)
         self._cleanup_worker(self._trace_worker)
         self._cleanup_worker(self._slice_worker)
-        self._trace_worker = None
-        self._slice_worker = None
+        self._import_worker = None
+        self._trace_worker  = None
+        self._slice_worker  = None
         self.streamer      = None
         super().closeEvent(event)

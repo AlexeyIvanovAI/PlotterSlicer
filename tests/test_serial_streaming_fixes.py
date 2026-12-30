@@ -217,6 +217,117 @@ class TestSerialStreamingFixes(unittest.TestCase):
             ],
         )
 
+    def test_dialects_honour_pen_change_pause_flag(self) -> None:
+        from src.slicer.gcode_dialects import DIALECT_GRBL, DIALECT_MARLIN_Z, DEFAULT_DIALECT_REGISTRY
+
+        for did in (DIALECT_MARLIN_Z, DIALECT_GRBL):
+            dialect = DEFAULT_DIALECT_REGISTRY.get(did)
+            s_off = PlotterSettings(gcode_dialect=did, gcode_pen_change_pause=False)
+            self.assertEqual(dialect.pen_swap("#FF0000", "Red", s_off), [])
+
+            s_on = PlotterSettings(gcode_dialect=did, gcode_pen_change_pause=True)
+            lines = dialect.pen_swap("#FF0000", "Red", s_on)
+            joined = "\n".join(lines)
+            self.assertIn(MARKER_PEN_SWAP, joined)
+            self.assertNotIn("M0", joined)
+            self.assertNotIn("M600", joined)
+            if did == DIALECT_MARLIN_Z:
+                self.assertIn("M400", joined)
+
+    def test_custom_dialect_strips_m0_m00_m600_and_honours_pause_flag(self) -> None:
+        from src.slicer.gcode_dialects import DIALECT_CUSTOM, DEFAULT_DIALECT_REGISTRY
+
+        dialect = DEFAULT_DIALECT_REGISTRY.get(DIALECT_CUSTOM)
+        s_off = PlotterSettings(gcode_dialect=DIALECT_CUSTOM, gcode_pen_change_pause=False)
+        self.assertEqual(dialect.pen_swap("#00FF00", "Green", s_off), [])
+
+        s_on = PlotterSettings(
+            gcode_dialect=DIALECT_CUSTOM,
+            gcode_pen_change_pause=True,
+            custom_pen_pause_gcode="M400\nm0 ; unsafe\nM00\nM600\nM117 Swap to {layer_name}\n; keep M0 in comment",
+        )
+        lines = dialect.pen_swap("#00FF00", "Green", s_on)
+        joined = "\n".join(lines)
+        self.assertIn(MARKER_PEN_SWAP, joined)
+        self.assertIn("M400", joined)
+        self.assertIn("M117 Swap to Green", joined)
+        self.assertIn("; keep M0 in comment", joined)
+        self.assertIn("; stripped unsafe pause command", joined)
+        for ln in lines:
+            head = ln.split(";", 1)[0].strip().upper()
+            if head:
+                self.assertNotIn(head.split()[0], ("M0", "M00", "M600"))
+
+    def test_unsliced_start_plot_and_export_chain_through_slice_worker(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from src.core.plate import BedObject
+        from src.ui.main_window import MainWindow
+
+        win = MainWindow()
+        win.objects.append(
+            BedObject(
+                1,
+                "test_obj",
+                "test.svg",
+                False,
+                raw_layers=[
+                    ColourLayer(
+                        name="Ink",
+                        hex_color="#111111",
+                        outlines=[Polyline(points=[(10.0, 10.0), (20.0, 10.0)])],
+                    )
+                ],
+            )
+        )
+        win.is_sliced = False
+
+        with patch.object(win, "slice_current") as mock_slice:
+            win.start_plot("/dev/ttyUSB0", 115200)
+            self.assertEqual(win._pending_after_slice, ("plot", ("/dev/ttyUSB0", 115200)))
+            mock_slice.assert_called_once()
+
+            # Duplicate call while worker is running must not spawn a second worker
+            fake_worker = MagicMock()
+            fake_worker.isRunning.return_value = True
+            win._slice_worker = fake_worker
+            win.start_plot("/dev/ttyUSB0", 115200)
+            mock_slice.assert_called_once()
+            win._slice_worker = None
+
+        # On slice failure, _pending_after_slice must be cleared
+        win._on_slice_failed("boom")
+        self.assertIsNone(win._pending_after_slice)
+
+        # On slice done, _pending_after_slice is consumed and cleared
+        win.is_sliced = False
+        win._pending_after_slice = ("export", None)
+        job = PlotJob(source_path="test.svg", layers=win.objects[0].raw_layers)
+        est = MagicMock(total_sec=1.0, draw_mm=10.0, z_lifts=1)
+        with patch.object(win, "export_gcode_dialog") as mock_export:
+            win._on_slice_done(job, {}, [], est)
+            self.assertIsNone(win._pending_after_slice)
+            self.assertTrue(win.is_sliced)
+            mock_export.assert_called_once()
+        win.close()
+
+    def test_deep_blacks_respects_rgb_channel_weights(self) -> None:
+        import numpy as np
+        from src.vision.luminance import extract_deep_blacks_layer_and_mask
+
+        # Left half: neutral black (10, 10, 10). Right half: dark green (10, 48, 10).
+        rgb = np.zeros((40, 80, 3), dtype=np.uint8)
+        rgb[:, :40] = (10, 10, 10)
+        rgb[:, 40:] = (10, 48, 10)
+
+        s = PlotterSettings(black_fill_cutoff=35, raster_min_area_px=25.0)
+        _, mask = extract_deep_blacks_layer_and_mask(
+            rgb, s, r_weight=0.1, g_weight=1.8, b_weight=0.1
+        )
+        self.assertIsNotNone(mask)
+        # Neutral black retained, dark green lifted above cutoff=35 and excluded
+        self.assertGreater(int((mask[:, :40] > 0).sum()), 400)
+        self.assertEqual(int((mask[:, 40:] > 0).sum()), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

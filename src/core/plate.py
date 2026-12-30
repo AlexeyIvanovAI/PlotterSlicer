@@ -37,6 +37,9 @@ class BedObject:
     raw_layers:         List[ColourLayer]    = field(default_factory=list)
     cbn_doc:            Optional[Any]        = None
     edited_rgb:         Optional[Any]        = None
+    preview_rgb:        Optional[Any]        = None
+    preview_size:       Optional[Tuple[int, int]] = None
+    trace_dirty:        bool                 = False
     settings_overrides: Dict[str, Any]       = field(default_factory=dict)
     history:            HistoryStack         = field(default_factory=HistoryStack)
 
@@ -64,6 +67,9 @@ def init_object_placement(obj: BedObject, global_settings: PlotterSettings) -> N
         return
 
     bounds = compute_bounds(obj.raw_layers)
+    if bounds is None and obj.preview_size is not None:
+        pw, ph = obj.preview_size
+        bounds = (0.0, 0.0, float(max(1, pw)), float(max(1, ph)))
     if bounds is None:
         obj.scale       = 1.0
         obj.center_x_mm = bcx
@@ -138,6 +144,10 @@ def _build_single_object(
     plot_numbers = obj.plot_numbers or eff.plot_region_numbers
 
     bed_layers, bed_bounds = transform_layers_to_bed(obj.raw_layers, eff)
+    if bed_bounds is None and not slice_mode and obj.preview_size is not None:
+        pw, ph = obj.preview_size
+        hw, hh = (pw * obj.scale) * 0.5, (ph * obj.scale) * 0.5
+        bed_bounds = (obj.center_x_mm - hw, obj.center_y_mm - hh, obj.center_x_mm + hw, obj.center_y_mm + hh)
     _sync_layer_outlines(bed_layers, slice_mode=slice_mode)
     hits, ui_annots, num_layer = _collect_region_meta(obj.object_id, bed_layers, slice_mode, plot_numbers)
 

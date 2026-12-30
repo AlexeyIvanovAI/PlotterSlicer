@@ -208,7 +208,13 @@ def trace_raster_image(
         from src.vision.luminance import extract_deep_blacks_layer_and_mask
         pct = int(10 + done * step_span)
         _emit(progress_cb, pct, f"Tracing: Deep Blacks ({pct}%)")
-        black_lyr, black_mask = extract_deep_blacks_layer_and_mask(rgb_tonal, settings)
+        black_lyr, black_mask = extract_deep_blacks_layer_and_mask(
+            rgb_tonal,
+            settings,
+            r_weight=settings.art_r_weight,
+            g_weight=settings.art_g_weight,
+            b_weight=settings.art_b_weight,
+        )
         done += 1
 
     if settings.pass_photo_engraving:

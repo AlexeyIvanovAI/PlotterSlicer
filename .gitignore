@@ -14,6 +14,8 @@ build/
 .DS_Store
 models/*.onnx
 user_config.json
+last_job_checkpoint.json
+last_job_checkpoint.json.tmp
 .env
 .env.*
 .antigravity/

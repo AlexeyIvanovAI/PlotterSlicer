@@ -92,6 +92,8 @@ class MarlinZAxisDialect(GCodeDialect):
         return f"G1 X{x:.3f} Y{y:.3f} F{feed}"
 
     def pen_swap(self, hex_color: str, layer_name: str, settings: PlotterSettings) -> List[str]:
+        if not settings.gcode_pen_change_pause:
+            return []
         safe_name = layer_name.encode("ascii", "ignore").decode("ascii").strip() or "Next Pen"
         return [
             f"G1 Z{settings.z_travel_mm:.2f} F{settings.feed_z}",
@@ -150,6 +152,8 @@ class GrblServoDialect(GCodeDialect):
         return f"G1 X{x:.3f} Y{y:.3f} F{feed}"
 
     def pen_swap(self, hex_color: str, layer_name: str, settings: PlotterSettings) -> List[str]:
+        if not settings.gcode_pen_change_pause:
+            return []
         safe_name = layer_name.encode("ascii", "ignore").decode("ascii").strip() or "Next Pen"
         out = self.pen_up(settings)
         out.append(f"G0 X{settings.swap_park_x:.3f} Y{settings.swap_park_y:.3f}")
@@ -206,14 +210,32 @@ class CustomTemplateDialect(GCodeDialect):
     def move_draw(self, x: float, y: float, feed: int, settings: PlotterSettings) -> str:
         return f"G1 X{x:.3f} Y{y:.3f} F{feed}"
 
+    @staticmethod
+    def _sanitize_pause_lines(lines: List[str]) -> List[str]:
+        out: List[str] = []
+        for ln in lines:
+            cmd_part = ln.split(";", 1)[0].strip()
+            if not cmd_part:
+                out.append(ln)
+                continue
+            head = cmd_part.split()[0].upper()
+            if head in ("M0", "M00", "M600"):
+                out.append("; stripped unsafe pause command")
+                continue
+            out.append(ln)
+        return out
+
     def pen_swap(self, hex_color: str, layer_name: str, settings: PlotterSettings) -> List[str]:
+        if not settings.gcode_pen_change_pause:
+            return []
+        safe_name = layer_name.encode("ascii", "ignore").decode("ascii").strip() or "Next Pen"
         out = self.pen_up(settings)
-        out.append(f"{MARKER_PEN_SWAP}|{hex_color}|{layer_name}")
-        if settings.gcode_pen_change_pause:
-            out.extend(self._render_block(
-                settings.custom_pen_pause_gcode,
-                self._ctx(settings, {"hex_color": hex_color, "layer_name": layer_name}),
-            ))
+        out.append(f"{MARKER_PEN_SWAP}|{hex_color}|{safe_name}")
+        raw = self._render_block(
+            settings.custom_pen_pause_gcode,
+            self._ctx(settings, {"hex_color": hex_color, "layer_name": safe_name}),
+        )
+        out.extend(self._sanitize_pause_lines(raw))
         return out
 
     def footer(self, settings: PlotterSettings) -> List[str]:
