@@ -10,12 +10,12 @@ from PIL import Image
 from PySide6.QtWidgets import QApplication
 
 from src.core.config_store import (
-    DEFAULT_CONFIG_PATH,
     delete_tracing_preset,
     export_tracing_preset_file,
     import_tracing_preset_file,
     load_tracing_presets,
     load_user_config,
+    save_config_section,
     save_tracing_preset,
 )
 from src.core.presets import apply_preset_dict, extract_preset_dict

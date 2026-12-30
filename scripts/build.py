@@ -38,8 +38,20 @@ def _package_archive() -> Path:
     tag = _platform_tag()
     if sys.platform == "darwin":
         src_dir = DIST_DIR / f"{APP_NAME}.app"
-        fmt     = "zip"
-    elif sys.platform.startswith("win"):
+        if not src_dir.exists():
+            raise FileNotFoundError(f"Expected build output at {src_dir}")
+        archive = DIST_DIR / f"{APP_NAME}-{tag}.zip"
+        if archive.exists():
+            archive.unlink()
+        # Preserve macOS .app symlinks and bundle metadata instead of dereferencing them
+        subprocess.run(
+            ["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(src_dir), str(archive)],
+            check=True,
+        )
+        print(f"Packaged archive: {archive}")
+        return archive
+
+    if sys.platform.startswith("win"):
         src_dir = DIST_DIR / APP_NAME
         fmt     = "zip"
     else:
