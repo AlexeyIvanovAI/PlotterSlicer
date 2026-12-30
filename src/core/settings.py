@@ -162,6 +162,8 @@ class PlotterSettings:
     custom_pen_up_gcode:     str   = "G1 Z{z_travel:.2f} F{feed_z}"
     custom_pen_down_gcode:   str   = "G1 Z{z_draw:.2f} F{feed_z}"
     custom_pen_pause_gcode:  str   = "; COLOUR_SWAP {layer_name}"
+    update_check_on_startup: bool  = True
+    update_skipped_version:  str   = ""
 
     @property
     def bed_center(self) -> Point2D:

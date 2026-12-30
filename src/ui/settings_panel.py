@@ -114,6 +114,8 @@ class SettingsPanel(QWidget):
     layer_split_requested          = Signal(int)
     object_shading_pattern_changed = Signal(str)
     object_shading_angle_changed   = Signal(float)
+    check_updates_requested        = Signal()
+    update_startup_toggled         = Signal(bool)
 
     def __init__(self, settings: PlotterSettings, parent=None):
         super().__init__(parent)
@@ -134,6 +136,7 @@ class SettingsPanel(QWidget):
             self._build_bed_group(),
             self._build_motion_group(),
             self._build_hatch_group(),
+            self._build_updates_group(),
         ])
         objects_tab = _wrap_scroll([
             self._build_objects_group(),
@@ -303,6 +306,25 @@ class SettingsPanel(QWidget):
         form.addRow("Shading Inset (mm):", self.shading_inset)
         form.addRow(self.chk_vary_angle)
         return box
+
+    def _build_updates_group(self) -> QGroupBox:
+        box = QGroupBox("Updates")
+        form = QFormLayout(box)
+
+        self.chk_update_startup = QCheckBox("Check for updates on startup")
+        self.chk_update_startup.setChecked(self._settings.update_check_on_startup)
+        self.chk_update_startup.toggled.connect(self._on_update_startup_toggled)
+
+        self.btn_check_updates = QPushButton("Check for Updates...")
+        self.btn_check_updates.clicked.connect(self.check_updates_requested.emit)
+
+        form.addRow(self.chk_update_startup)
+        form.addRow(self.btn_check_updates)
+        return box
+
+    def _on_update_startup_toggled(self, checked: bool) -> None:
+        self._settings.update_check_on_startup = checked
+        self.update_startup_toggled.emit(checked)
 
     # ---- Objects Tab Groups ----
 
@@ -715,6 +737,7 @@ class SettingsPanel(QWidget):
         s.enable_skirt             = self.chk_skirt.isChecked()
         s.optimize_paths           = self.chk_optimize.isChecked()
         s.use_opengl_viewport      = self.chk_opengl.isChecked()
+        s.update_check_on_startup  = self.chk_update_startup.isChecked()
         s.gcode_dialect            = str(self.dialect_combo.currentData())
         s.gcode_auto_home          = self.chk_auto_home.isChecked()
         s.gcode_disable_steppers   = self.chk_disable_steppers.isChecked()

@@ -50,6 +50,10 @@ SECTION_KEYS: Dict[str, Dict[str, str]] = {
         "shading_inset_mm":     "shading_inset_mm",
         "vary_angle_by_region": "vary_angle_by_region",
     },
+    "updates": {
+        "check_on_startup": "update_check_on_startup",
+        "skipped_version":  "update_skipped_version",
+    },
 }
 
 

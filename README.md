@@ -44,6 +44,7 @@ Grab the pre-built standalone archive for Linux, Windows, or macOS from the [Lat
 2. Extract it and launch `PlotterSlicer` (`PlotterSlicer.exe` on Windows, `PlotterSlicer.app` on macOS).
 3. *(Optional)* Install `potrace` on your `PATH` if you want Bezier curve fitting for line art.
 4. Downloaded ONNX models and `user_config.json` are saved automatically in your per-user app data folder.
+5. Future releases (`v1.1.0+`) can be checked and installed directly from **Help -> Check for Updates...** (or **Global -> Updates**) without touching your config or models.
 
 ### Option B: Run or Compile From Source
 Requires **Python 3.10+** (tested on Python 3.12). Setting it up is pretty straightforward:

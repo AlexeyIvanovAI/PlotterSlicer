@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel]
 
     steps:
       - name: Checkout repository
@@ -45,7 +45,7 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PlotterSlicer-${{ runner.os }}
+          name: PlotterSlicer-${{ matrix.os }}
           path: |
             dist/PlotterSlicer-*.tar.gz
             dist/PlotterSlicer-*.zip

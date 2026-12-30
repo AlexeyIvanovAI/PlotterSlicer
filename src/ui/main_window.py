@@ -7,6 +7,7 @@ from typing import List, Optional, Set, Tuple
 from PySide6.QtCore import QPoint, QTimer, Qt
 from PySide6.QtGui import QAction, QColor, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QColorDialog,
     QFileDialog,
@@ -37,6 +38,7 @@ from src.core.region_ops import (
 )
 from src.core.settings import VECTORIZE_CBN, ColourLayer, PlotJob, PlotterSettings
 from src.core.time_estimator import estimate_gcode_time, format_duration
+from src.core.updater import ReleaseInfo
 from src.hardware.streamer import GCodeStreamer  # TODO: SdListWorker disabled for now
 from src.slicer.calibration import generate_calibration_job
 from src.ui.bed_canvas import BedCanvas
@@ -49,6 +51,8 @@ from src.ui.settings_panel import SettingsPanel
 from src.ui.styles import DARK_STYLESHEET
 from src.ui.slice_worker import SliceWorker
 from src.ui.trace_worker import TraceWorker
+from src.ui.update_dialog import UpdateDialog
+from src.ui.update_worker import UpdateCheckWorker
 from src.ui.vector_editor import VectorEditorDialog
 from src.vision.colour_by_number import CbnPaletteEntry, describe_hex_color
 from src.vision.raster_tracer import _load_rgb_array
@@ -73,20 +77,27 @@ class MainWindow(QMainWindow):
         self.selected_obj_id: Optional[int]           = None
         self._next_obj_id:    int                     = 1
         self._pending_center: Set[int]                = set()
-        self._import_worker:  Optional[ImportWorker]  = None
-        self._trace_worker:   Optional[TraceWorker]   = None
-        self._slice_worker:   Optional[SliceWorker]   = None
-        self._trace_queue:    List[int]               = []
-        self._pending_slice_after_trace: bool         = False
-        self._last_hits_sig:  Optional[tuple]         = None
-        self.slicer_job:      Optional[PlotJob]       = None
-        self.calibration_job: Optional[PlotJob]       = None
-        self.streamer:        Optional[GCodeStreamer] = None
+        self._import_worker:  Optional[ImportWorker]       = None
+        self._trace_worker:   Optional[TraceWorker]        = None
+        self._slice_worker:   Optional[SliceWorker]        = None
+        self._update_worker:  Optional[UpdateCheckWorker]  = None
+        self._manual_update_check: bool                    = False
+        self._trace_queue:    List[int]                    = []
+        self._pending_slice_after_trace: bool              = False
+        self._last_hits_sig:  Optional[tuple]              = None
+        self.slicer_job:      Optional[PlotJob]            = None
+        self.calibration_job: Optional[PlotJob]            = None
+        self.streamer:        Optional[GCodeStreamer]      = None
         # TODO: SD card workflow disabled for now
         # self._sd_list_worker: Optional[SdListWorker]  = None
         self.is_sliced:            bool                                   = False
         self._pending_after_slice: Optional[Tuple[str, Optional[tuple]]] = None
         self.checkpoint_mgr                                               = PlotCheckpointManager()
+
+        help_menu = self.menuBar().addMenu("Help")
+        act_check_updates = QAction("Check for Updates...", self)
+        act_check_updates.triggered.connect(lambda: self.check_for_updates(manual=True))
+        help_menu.addAction(act_check_updates)
 
         self._build_toolbar()
         self._build_layout()
@@ -95,6 +106,8 @@ class MainWindow(QMainWindow):
 
         self.canvas.set_prepare_mode(True)
         self.canvas.render_job(None, self.settings, fit=True)
+        if self.settings.update_check_on_startup:
+            QTimer.singleShot(2500, lambda: self.check_for_updates(manual=False))
 
     def _build_toolbar(self) -> None:
         tb = QToolBar("Main Toolbar")
@@ -238,6 +251,8 @@ class MainWindow(QMainWindow):
         self.settings_panel.object_shading_pattern_changed.connect(self._on_object_shading_pattern)
         self.settings_panel.object_shading_angle_changed.connect(self._on_object_shading_angle)
         self.settings_panel.preset_layer_states_loaded.connect(self._on_preset_layer_states_loaded)
+        self.settings_panel.check_updates_requested.connect(lambda: self.check_for_updates(manual=True))
+        self.settings_panel.update_startup_toggled.connect(self._on_update_startup_toggled)
 
         self.calibration_panel = CalibrationPanel()
         self.calibration_panel.test_selected.connect(self._generate_calibration)
@@ -1338,6 +1353,56 @@ class MainWindow(QMainWindow):
         if self.streamer and self.streamer.isRunning():
             self.streamer.emergency_stop()
 
+    def check_for_updates(self, manual: bool = True) -> None:
+        if self._update_worker is not None and self._update_worker.isRunning():
+            return
+        self._manual_update_check = manual
+        if manual:
+            self.statusBar().showMessage("Checking for updates...")
+        self._update_worker = UpdateCheckWorker(parent=self)
+        self._update_worker.update_available.connect(self._on_update_available)
+        self._update_worker.up_to_date.connect(self._on_up_to_date)
+        self._update_worker.check_failed.connect(self._on_update_check_failed)
+        self._update_worker.start()
+
+    def _on_update_available(self, release_info: ReleaseInfo) -> None:
+        self._update_worker = None
+        if not self._manual_update_check:
+            if release_info.version == self.settings.update_skipped_version:
+                return
+        is_plotting = self.streamer is not None and self.streamer.isRunning()
+        dlg = UpdateDialog(release_info, is_plotting=is_plotting, parent=self)
+        dlg.skip_version_requested.connect(self._on_skip_update_version)
+        dlg.restart_requested.connect(self._on_update_restart_requested)
+        dlg.exec()
+
+    def _on_up_to_date(self, current_version: str) -> None:
+        self._update_worker = None
+        if self._manual_update_check:
+            self.statusBar().showMessage(
+                f"PlotterSlicer v{current_version} is up to date.", 5000
+            )
+
+    def _on_update_check_failed(self, error_msg: str) -> None:
+        self._update_worker = None
+        if self._manual_update_check:
+            self.statusBar().showMessage(
+                f"Update check failed: {error_msg}", 6000
+            )
+
+    def _on_skip_update_version(self, version_str: str) -> None:
+        self.settings.update_skipped_version = version_str
+        save_config_section(self.settings, "updates")
+
+    def _on_update_startup_toggled(self, checked: bool) -> None:
+        self.settings.update_check_on_startup = checked
+        save_config_section(self.settings, "updates")
+
+    def _on_update_restart_requested(self) -> None:
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
     def closeEvent(self, event) -> None:
         if self.streamer is not None and self.streamer.isRunning():
             self.streamer.request_cancel()
@@ -1345,8 +1410,10 @@ class MainWindow(QMainWindow):
         self._cleanup_worker(self._import_worker)
         self._cleanup_worker(self._trace_worker)
         self._cleanup_worker(self._slice_worker)
+        self._cleanup_worker(self._update_worker)
         self._import_worker = None
         self._trace_worker  = None
         self._slice_worker  = None
+        self._update_worker = None
         self.streamer      = None
         super().closeEvent(event)
