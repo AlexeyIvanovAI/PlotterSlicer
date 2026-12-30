@@ -57,13 +57,60 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
 
-      - name: Create GitHub Release
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          tag = os.environ["TAG_NAME"].strip()
+          changelog = pathlib.Path("CHANGELOG.md")
+          found = False
+          if changelog.is_file():
+              text = changelog.read_text(encoding="utf-8")
+              pattern = re.compile(
+                  rf"^##\s+\[?{re.escape(tag)}\]?\s*$", re.MULTILINE
+              )
+              m = pattern.search(text)
+              if m:
+                  rest = text[m.end():].lstrip("\r\n")
+                  nxt = re.search(r"^##\s+", rest, re.MULTILINE)
+                  section = (rest[:nxt.start()] if nxt else rest).strip()
+                  if section:
+                      pathlib.Path("release_notes.md").write_text(
+                          section + "\n", encoding="utf-8"
+                      )
+                      found = True
+          out_path = os.environ.get("GITHUB_OUTPUT")
+          if out_path:
+              with open(out_path, "a", encoding="utf-8") as fh:
+                  fh.write(f"found={'true' if found else 'false'}\n")
+          print(f"Changelog section for {tag}: {'found' if found else 'not found'}")
+          PY
+
+      - name: Create GitHub Release (from CHANGELOG.md)
+        if: steps.notes.outputs.found == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          body_path: release_notes.md
+          generate_release_notes: false
+
+      - name: Create GitHub Release (fallback generated notes)
+        if: steps.notes.outputs.found != 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: release-assets/*
