@@ -35,7 +35,7 @@ from src.core.region_ops import (
 )
 from src.core.settings import VECTORIZE_CBN, ColourLayer, PlotJob, PlotterSettings
 from src.core.time_estimator import estimate_gcode_time, format_duration
-from src.hardware.streamer import GCodeStreamer
+from src.hardware.streamer import GCodeStreamer  # TODO: SdListWorker disabled for now
 from src.slicer.calibration import generate_calibration_job
 from src.ui.bed_canvas import BedCanvas
 from src.ui.calibration_tab import CalibrationPanel
@@ -76,6 +76,8 @@ class MainWindow(QMainWindow):
         self.slicer_job:      Optional[PlotJob]       = None
         self.calibration_job: Optional[PlotJob]       = None
         self.streamer:        Optional[GCodeStreamer] = None
+        # TODO: SD card workflow disabled for now
+        # self._sd_list_worker: Optional[SdListWorker]  = None
         self.is_sliced:       bool                    = False
         self.checkpoint_mgr                           = PlotCheckpointManager()
 
@@ -233,7 +235,8 @@ class MainWindow(QMainWindow):
         self.left_stack = QStackedWidget()
         self.left_stack.addWidget(self.settings_panel)
         self.left_stack.addWidget(self.calibration_panel)
-        self.left_stack.setMaximumWidth(360)
+        self.settings_panel.sidebar_width_changed.connect(self._on_sidebar_width_changed)
+        self._on_sidebar_width_changed(self.settings_panel.preferred_width_for_tab(0))
 
         self.canvas = BedCanvas()
         self.canvas.object_selected.connect(self._select_object)
@@ -245,7 +248,10 @@ class MainWindow(QMainWindow):
 
         self.printer_panel = PrinterPanel()
         self.printer_panel.start_requested.connect(self.start_plot)
-        self.printer_panel.sd_print_requested.connect(self.start_sd_print)
+        # TODO: SD card workflow disabled for now
+        # self.printer_panel.sd_print_requested.connect(self.start_sd_print)
+        # self.printer_panel.refresh_sd_files_requested.connect(self.refresh_sd_files)
+        # self.printer_panel.print_existing_sd_requested.connect(self.start_existing_sd_print)
         self.printer_panel.resume_interrupted_requested.connect(self.resume_interrupted_plot)
         self.printer_panel.pause_requested.connect(self._pause_plot)
         self.printer_panel.resume_requested.connect(self._resume_plot)
@@ -283,12 +289,20 @@ class MainWindow(QMainWindow):
     def _find_object(self, obj_id: int) -> Optional[BedObject]:
         return next((o for o in self.objects if o.object_id == obj_id), None)
 
+    def _on_sidebar_width_changed(self, width: int) -> None:
+        if not self._is_calibration_mode():
+            self.left_stack.setFixedWidth(width)
+
     def _on_calibration_toggled(self, active: bool) -> None:
         self.left_stack.setCurrentIndex(self.PANEL_CALIBRATION if active else self.PANEL_SLICER)
         if active:
+            self.left_stack.setFixedWidth(360)
             self.canvas.set_prepare_mode(False)
             self._generate_calibration(self.calibration_panel.current_test_key())
             return
+        self._on_sidebar_width_changed(
+            self.settings_panel.preferred_width_for_tab(self.settings_panel.tabs.currentIndex())
+        )
         self.canvas.set_prepare_mode(not self.is_sliced)
         self.canvas.render_job(self.slicer_job, self.settings, fit=False)
         self._update_stats()
@@ -917,7 +931,17 @@ class MainWindow(QMainWindow):
 
     def _ensure_sliced_for_output(self) -> Optional[PlotJob]:
         if not self._is_calibration_mode() and not self.is_sliced and self.objects:
-            self.slice_current()
+            self.settings_panel.sync_to_settings()
+            self._cleanup_worker(self._slice_worker)
+            self._slice_worker = None
+            job, obj_bounds, hits = build_plate_job(self.objects, self.settings, slice_mode=True)
+            self.slicer_job = job
+            self._set_slice_state(True)
+            lock_map = {o.object_id: o.locked for o in self.objects}
+            self.canvas.set_plate_objects(obj_bounds, self.selected_obj_id, lock_map)
+            self.canvas.set_region_hit_polys(hits)
+            self.canvas.render_job(self.slicer_job, self.settings, fit=False)
+            self._update_stats()
         return self._active_job()
 
     def export_gcode_dialog(self) -> None:
@@ -960,6 +984,14 @@ class MainWindow(QMainWindow):
 
     # ---- Streaming ----
 
+    def _cleanup_streamer(self) -> None:
+        if self.streamer is not None:
+            if self.streamer.isRunning():
+                self.streamer.request_cancel()
+                self.streamer.wait(1500)
+            self.streamer.deleteLater()
+            self.streamer = None
+
     def _launch_streamer(
         self,
         port: str,
@@ -972,20 +1004,23 @@ class MainWindow(QMainWindow):
         preamble_len: int = 0,
         mode: str = "usb_stream",
         sd_filename: str = "PLOT01.GCO",
+        skip_upload: bool = False,
     ) -> None:
+        self._cleanup_streamer()
         self.error_banner.setVisible(False)
         self.streamer = GCodeStreamer(
             port=port,
             baud_rate=baud,
-            gcode_lines=gcode_lines,
+            gcode_lines=list(gcode_lines),
             z_draw_mm=z_draw_mm,
             z_travel_mm=z_travel_mm,
             feed_z=feed_z,
-            checkpoint_mgr=self.checkpoint_mgr if mode == "usb_stream" else None,
+            checkpoint_mgr=self.checkpoint_mgr,
             line_offset=line_offset,
             preamble_len=preamble_len,
-            mode=mode,
+            mode="usb_stream",
             sd_filename=sd_filename,
+            skip_upload=skip_upload,
             parent=self,
         )
         self.streamer.progress_changed.connect(self.printer_panel.set_progress)
@@ -994,19 +1029,21 @@ class MainWindow(QMainWindow):
         self.streamer.initial_z_pause.connect(self._show_initial_z_dialog)
         self.streamer.pen_swap_pause.connect(self._show_pen_swap_dialog)
         self.streamer.failed.connect(self._on_plot_failed)
-        self.streamer.sd_detached.connect(self._on_sd_detached)
         self.streamer.start()
 
     def start_plot(self, port: str, baud: int) -> None:
+        if self.streamer is not None and self.streamer.isRunning():
+            return
         job = self._ensure_sliced_for_output()
         if job is None:
             self.show_error_banner("Add an object or open Calibration before plotting.", allow_resume=False)
             return
-        if self.streamer is not None and self.streamer.isRunning():
-            return
         self.settings_panel.sync_to_settings()
         gcode_lines = generate_gcode(job, self.settings, include_skirt=not self._is_calibration_mode())
         src_name    = Path(job.source_path).name if job.source_path else "plate_job.gcode"
+        self.printer_panel.append_log(
+            f"Starting plot '{src_name}' ({len(gcode_lines)} G-code lines) on {port} @ {baud}."
+        )
         self.checkpoint_mgr.start_job(
             src_name,
             gcode_lines,
@@ -1018,33 +1055,19 @@ class MainWindow(QMainWindow):
             port, baud, gcode_lines, self.settings.z_draw_mm, self.settings.z_travel_mm, self.settings.feed_z
         )
 
-    def start_sd_print(self, port: str, baud: int) -> None:
-        from src.hardware.sd_card import sanitize_8_3_filename
-
-        job = self._ensure_sliced_for_output()
-        if job is None:
-            self.show_error_banner("Add an object or open Calibration before uploading to SD.", allow_resume=False)
-            return
-        if self.streamer is not None and self.streamer.isRunning():
-            return
-        self.settings_panel.sync_to_settings()
-        gcode_lines = generate_gcode(job, self.settings, include_skirt=not self._is_calibration_mode())
-        src_name    = Path(job.source_path).name if job.source_path else "PLOT01"
-        sd_name     = sanitize_8_3_filename(src_name)
-        self._launch_streamer(
-            port,
-            baud,
-            gcode_lines,
-            self.settings.z_draw_mm,
-            self.settings.z_travel_mm,
-            self.settings.feed_z,
-            mode="sd_print",
-            sd_filename=sd_name,
-        )
-
-    def _on_sd_detached(self, msg: str) -> None:
-        self.printer_panel.append_log(msg)
-        self.show_error_banner(msg, allow_resume=False)
+    # TODO: SD card workflow disabled for now
+    # def start_sd_print(self, port: str, baud: int) -> None:
+    #     ...
+    # def refresh_sd_files(self, port: str, baud: int) -> None:
+    #     ...
+    # def _on_sd_files_ready(self, files: list) -> None:
+    #     ...
+    # def _on_sd_list_failed(self, err: str) -> None:
+    #     ...
+    # def start_existing_sd_print(self, port: str, baud: int, sd_filename: str) -> None:
+    #     ...
+    # def _on_sd_detached(self, msg: str) -> None:
+    #     ...
 
     def resume_interrupted_plot(self, port: str, baud: int, confirm_z: bool = False) -> None:
         if self.streamer is not None and self.streamer.isRunning():
@@ -1141,7 +1164,7 @@ class MainWindow(QMainWindow):
                 f"Layer complete. Head parked at ({self.settings.swap_park_x:.0f}, "
                 f"{self.settings.swap_park_y:.0f}).\n"
                 f"Load next pen: {layer_name} ({hex_color}).\n"
-                "Test or adjust Z_DRAW if needed, then click Continue Plotting."
+                "Test or adjust Z_DRAW if needed, then click Continue Plotting or Resume."
             ),
             hex_color=hex_color,
             current_z_draw=current_z,
@@ -1149,18 +1172,38 @@ class MainWindow(QMainWindow):
             on_test_z=self.streamer.send_test_z,
             parent=self,
         )
-        if dlg.exec() == PenSwapDialog.Accepted:
-            new_z = dlg.selected_z_draw()
-            self.settings_panel.set_z_draw(new_z)
-            self.streamer.continue_from_modal(new_z)
-        else:
-            self.streamer.request_cancel()
+        self._active_swap_dlg = dlg
+
+        def _on_accept() -> None:
+            if self.streamer is not None:
+                new_z = dlg.selected_z_draw()
+                self.settings_panel.set_z_draw(new_z)
+                self.streamer.continue_from_modal(new_z)
+            self._active_swap_dlg = None
+
+        def _on_reject() -> None:
+            if self.streamer is not None and self._active_swap_dlg is dlg:
+                self.streamer.request_cancel()
+            self._active_swap_dlg = None
+
+        dlg.accepted.connect(_on_accept)
+        dlg.rejected.connect(_on_reject)
+        dlg.show()
 
     def _pause_plot(self) -> None:
         if self.streamer and self.streamer.isRunning():
             self.streamer.request_pause()
 
     def _resume_plot(self) -> None:
+        dlg = getattr(self, "_active_swap_dlg", None)
+        if dlg is not None:
+            self._active_swap_dlg = None
+            new_z = dlg.selected_z_draw()
+            self.settings_panel.set_z_draw(new_z)
+            dlg.close()
+            if self.streamer and self.streamer.isRunning():
+                self.streamer.continue_from_modal(new_z)
+            return
         if self.streamer and self.streamer.isRunning():
             self.streamer.request_resume()
 

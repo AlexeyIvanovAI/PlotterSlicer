@@ -24,6 +24,8 @@ class PrinterPanel(QWidget):
 
     start_requested              = Signal(str, int)        # port, baud_rate
     sd_print_requested           = Signal(str, int)        # port, baud_rate
+    refresh_sd_files_requested   = Signal(str, int)        # port, baud_rate
+    print_existing_sd_requested  = Signal(str, int, str)   # port, baud_rate, filename
     resume_interrupted_requested = Signal(str, int, bool)  # port, baud_rate, confirm_z
     pause_requested              = Signal()
     resume_requested             = Signal()
@@ -74,12 +76,28 @@ class PrinterPanel(QWidget):
         self.btn_start.clicked.connect(self._on_start)
         ctrl_layout.addWidget(self.btn_start)
 
-        self.btn_sd_print = QPushButton("Upload to SD & Print")
-        self.btn_sd_print.setStyleSheet(
-            "background-color: #1D4ED8; color: white; font-weight: bold; padding: 7px;"
-        )
-        self.btn_sd_print.clicked.connect(self._on_sd_print)
-        ctrl_layout.addWidget(self.btn_sd_print)
+        # TODO: SD card workflow disabled for now
+        # self.btn_sd_print = QPushButton("Upload to SD & Print")
+        # self.btn_sd_print.setStyleSheet(
+        #     "background-color: #1D4ED8; color: white; font-weight: bold; padding: 7px;"
+        # )
+        # self.btn_sd_print.clicked.connect(self._on_sd_print)
+        # ctrl_layout.addWidget(self.btn_sd_print)
+        #
+        # sd_pick_row = QHBoxLayout()
+        # self.sd_file_combo = QComboBox()
+        # self.sd_file_combo.setPlaceholderText("SD card files...")
+        # self.btn_refresh_sd = QPushButton("Refresh SD")
+        # self.btn_refresh_sd.setFixedWidth(84)
+        # self.btn_refresh_sd.clicked.connect(self._on_refresh_sd)
+        # sd_pick_row.addWidget(self.sd_file_combo, 1)
+        # sd_pick_row.addWidget(self.btn_refresh_sd)
+        # ctrl_layout.addLayout(sd_pick_row)
+        #
+        # self.btn_print_sd_existing = QPushButton("Print Selected SD File")
+        # self.btn_print_sd_existing.setEnabled(False)
+        # self.btn_print_sd_existing.clicked.connect(self._on_print_existing_sd)
+        # ctrl_layout.addWidget(self.btn_print_sd_existing)
 
         self.btn_resume_job = QPushButton("Resume Interrupted Plot")
         self.btn_resume_job.setStyleSheet(
@@ -196,7 +214,11 @@ class PrinterPanel(QWidget):
         self._active_state = state
 
         self.btn_start.setEnabled(not running)
-        self.btn_sd_print.setEnabled(not running)
+        # TODO: SD card workflow disabled for now
+        # self.btn_sd_print.setEnabled(not running)
+        # self.sd_file_combo.setEnabled(not running)
+        # self.btn_refresh_sd.setEnabled(not running)
+        # self.btn_print_sd_existing.setEnabled((not running) and self.sd_file_combo.count() > 0)
         self.btn_pause.setEnabled(running)
         self.btn_pause.setText("Resume" if self._is_paused else "Pause")
         self.btn_cancel.setEnabled(running)
@@ -216,6 +238,18 @@ class PrinterPanel(QWidget):
             self.append_log(f"Plot finished in {actual_str} (Est. {est_str}).")
             self.timer_label.setText(f"Actual: {actual_str}  (Est. {est_str})")
 
+    # TODO: SD card workflow disabled for now
+    # def set_sd_files(self, files: list) -> None:
+    #     current = self.sd_file_combo.currentText()
+    #     self.sd_file_combo.clear()
+    #     for name in files:
+    #         self.sd_file_combo.addItem(name)
+    #     if current and current in files:
+    #         self.sd_file_combo.setCurrentText(current)
+    #     running = self._active_state in ("running", "paused")
+    #     self.btn_print_sd_existing.setEnabled((not running) and len(files) > 0)
+    #     self.btn_refresh_sd.setEnabled(not running)
+
     def _on_tick(self) -> None:
         # Pause-aware: only advance elapsed seconds while actively streaming.
         if self._active_state == "running":
@@ -233,29 +267,49 @@ class PrinterPanel(QWidget):
             rem_str = "--:--"
         self.timer_label.setText(f"Elapsed: {elapsed_str}  |  Remaining: ~{rem_str}")
 
+    def _reset_run_metrics(self) -> None:
+        self._elapsed_sec   = 0
+        self._progress_frac = 0.0
+        self.progress.setValue(0)
+        self._refresh_timer_label()
+
     def _on_start(self) -> None:
         port = self.selected_port()
         baud = self.selected_baud()
         if not port:
             self.append_log("No serial port selected.")
             return
-        self._elapsed_sec   = 0
-        self._progress_frac = 0.0
-        self.progress.setValue(0)
-        self._refresh_timer_label()
+        self._reset_run_metrics()
         self.start_requested.emit(port, baud)
 
-    def _on_sd_print(self) -> None:
-        port = self.selected_port()
-        baud = self.selected_baud()
-        if not port:
-            self.append_log("No serial port selected.")
-            return
-        self._elapsed_sec   = 0
-        self._progress_frac = 0.0
-        self.progress.setValue(0)
-        self._refresh_timer_label()
-        self.sd_print_requested.emit(port, baud)
+    # TODO: SD card workflow disabled for now
+    # def _on_sd_print(self) -> None:
+    #     port = self.selected_port()
+    #     baud = self.selected_baud()
+    #     if not port:
+    #         self.append_log("No serial port selected.")
+    #         return
+    #     self._reset_run_metrics()
+    #     self.sd_print_requested.emit(port, baud)
+    #
+    # def _on_refresh_sd(self) -> None:
+    #     port = self.selected_port()
+    #     baud = self.selected_baud()
+    #     if not port:
+    #         self.append_log("No serial port selected.")
+    #         return
+    #     self.btn_refresh_sd.setEnabled(False)
+    #     self.refresh_sd_files_requested.emit(port, baud)
+    #
+    # def _on_print_existing_sd(self) -> None:
+    #     port = self.selected_port()
+    #     baud = self.selected_baud()
+    #     filename = self.sd_file_combo.currentText().strip()
+    #     if not port or not filename:
+    #         self.append_log("Select a serial port and an SD file first.")
+    #         return
+    #     self._reset_run_metrics()
+    #     self.print_existing_sd_requested.emit(port, baud, filename)
 
     def set_resumable_checkpoint(self, checkpoint) -> None:
         has_cp = checkpoint is not None

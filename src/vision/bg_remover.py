@@ -2,7 +2,7 @@
 """CPU-only ONNX subject isolation / background removal using U2-Net-P (Apache-2.0)."""
 
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 import urllib.request
 
 import cv2
@@ -55,13 +55,15 @@ def _get_session():
     return _SESSION
 
 
-def remove_background_to_white(rgb: np.ndarray, cutoff: float = 0.45) -> np.ndarray:
-    """Isolate foreground subject via U2-Net-P and composite cleanly onto pure white."""
+def remove_background_with_mask(
+    rgb: np.ndarray, cutoff: float = 0.45
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Isolate foreground subject via U2-Net-P and return (white_composited_rgb, binary_fg_mask)."""
+    h, w = rgb.shape[:2]
     sess = _get_session()
     if sess is None:
-        return rgb
+        return rgb, np.full((h, w), 255, dtype=np.uint8)
 
-    h, w     = rgb.shape[:2]
     small    = cv2.resize(rgb, (320, 320), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
     normed   = (small - _MEAN) / _STD
     inp      = np.transpose(normed, (2, 0, 1))[None, ...].astype(np.float32)
@@ -82,4 +84,10 @@ def remove_background_to_white(rgb: np.ndarray, cutoff: float = 0.45) -> np.ndar
 
     alpha = cv2.GaussianBlur(binary.astype(np.float32) / 255.0, (0, 0), 1.5)[..., None]
     out   = rgb.astype(np.float32) * alpha + 255.0 * (1.0 - alpha)
-    return np.clip(np.round(out), 0, 255).astype(np.uint8)
+    return np.clip(np.round(out), 0, 255).astype(np.uint8), binary
+
+
+def remove_background_to_white(rgb: np.ndarray, cutoff: float = 0.45) -> np.ndarray:
+    """Isolate foreground subject via U2-Net-P and composite cleanly onto pure white."""
+    out, _ = remove_background_with_mask(rgb, cutoff=cutoff)
+    return out

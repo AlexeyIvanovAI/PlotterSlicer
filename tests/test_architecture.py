@@ -92,7 +92,10 @@ class TestDialectRegistry(unittest.TestCase):
         joined = "\n".join(lines)
         self.assertIn("G28", joined)
         self.assertIn("M84", joined)
-        self.assertIn("M0", joined)
+        self.assertIn("M400", joined)
+        self.assertIn(";@PEN_SWAP", joined)
+        self.assertNotIn("M0 ", joined)
+        self.assertNotIn("M600", joined)
         self.assertIn("G4 P200", joined)
         self.assertNotIn("Skirt boundary", joined)
 

@@ -113,6 +113,14 @@ class PlotterSettings:
     topo_levels:          int   = 8
     topo_smoothness:      float = 3.0
 
+    # Pre-processing tonal separation controls for artistic/halftone passes
+    art_shadow_lift:      float = 0.0
+    art_clahe_enabled:    bool  = True
+    art_unsharp_amount:   float = 0.0
+    art_r_weight:         float = 0.299
+    art_g_weight:         float = 0.587
+    art_b_weight:         float = 0.114
+
     # Raster-to-vector tracing parameters (PNG / JPEG)
     vectorize_mode:           str   = VECTORIZE_LINE_AND_COLOR
     potrace_preprocess:       str   = PREPROCESS_NEURAL
@@ -153,7 +161,7 @@ class PlotterSettings:
     custom_end_gcode:        str   = "G0 X0 Y0"
     custom_pen_up_gcode:     str   = "G1 Z{z_travel:.2f} F{feed_z}"
     custom_pen_down_gcode:   str   = "G1 Z{z_draw:.2f} F{feed_z}"
-    custom_pen_pause_gcode:  str   = "M0 ; Change pen to {layer_name}"
+    custom_pen_pause_gcode:  str   = "; COLOUR_SWAP {layer_name}"
 
     @property
     def bed_center(self) -> Point2D:

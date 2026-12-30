@@ -21,7 +21,7 @@ from src.vision.line_art import extract_line_art
 from src.vision.potrace_vectorizer import extract_potrace_line_art_and_mask, is_potrace_available
 from src.vision.stick_font import render_number_strokes
 
-MAX_TRACE_DIM = 900
+MAX_TRACE_DIM = 1100
 
 
 def _load_rgb_array(image_path: str) -> np.ndarray:
@@ -147,47 +147,59 @@ def trace_raster_image(
     step_span = 84.0 / float(max(1, active_steps))
     done      = 0
 
+    fg_mask: Optional[np.ndarray] = None
+    fg_luma: Optional[np.ndarray] = None
+    rgb_tonal = rgb
     if settings.remove_background:
-        from src.vision.bg_remover import remove_background_to_white
+        from src.vision.bg_remover import remove_background_with_mask
+        from src.vision.luminance import apply_foreground_luminance_to_rgb, normalize_foreground_luminance
         pct = int(10 + done * step_span)
         _emit(progress_cb, pct, f"Tracing: Removing BG ({pct}%)")
-        rgb = remove_background_to_white(rgb, cutoff=settings.bg_subject_cutoff)
+        rgb, fg_mask = remove_background_with_mask(rgb, cutoff=settings.bg_subject_cutoff)
+        fg_luma, fg_mask = normalize_foreground_luminance(rgb, fg_mask, settings.raster_white_threshold)
+        rgb_tonal = apply_foreground_luminance_to_rgb(rgb, fg_luma, fg_mask)
         done += 1
 
-    ink_layers:   List[ColourLayer]  = []
-    color_layers: List[ColourLayer]  = []
-    label_layers: List[ColourLayer]  = []
-    ink_mask: Optional[np.ndarray]   = None
+    ink_layers:         List[ColourLayer] = []
+    art_layers:         List[ColourLayer] = []
+    solid_black_layers: List[ColourLayer] = []
+    color_layers:       List[ColourLayer] = []
+    label_layers:       List[ColourLayer] = []
+    ink_mask: Optional[np.ndarray]        = None
 
     ink_passes = [
-        (settings.pass_neural_ink, PREPROCESS_NEURAL, "Neural Ink (Black)", "#111111"),
-        (settings.pass_opencv_ink, PREPROCESS_INK, "OpenCV Ink (Black)", "#1F2937"),
-        (settings.pass_brightness_shadows, PREPROCESS_BRIGHTNESS, "Shadow Blocks (Black)", "#0F172A"),
+        (settings.pass_neural_ink, PREPROCESS_NEURAL, "Neural Ink (Black)", "#111111", rgb, False),
+        (settings.pass_opencv_ink, PREPROCESS_INK, "OpenCV Ink (Black)", "#1F2937", rgb, False),
+        (settings.pass_brightness_shadows, PREPROCESS_BRIGHTNESS, "Shadow Blocks (Black)", "#0F172A", rgb_tonal, True),
     ]
-    for enabled, prep, name, hx in ink_passes:
+    for enabled, prep, name, hx, src_rgb, is_solid in ink_passes:
         if not enabled: continue
         pct = int(10 + done * step_span)
         _emit(progress_cb, pct, f"Tracing: {name.split(' (')[0]} ({pct}%)")
-        lyr, mask = _run_ink_pass(rgb, settings, prep, name, hx)
+        lyr, mask = _run_ink_pass(src_rgb, settings, prep, name, hx)
         if lyr is not None and lyr.outlines:
-            ink_layers.append(lyr)
+            (solid_black_layers if is_solid else ink_layers).append(lyr)
         ink_mask = _merge_mask(ink_mask, mask)
         done += 1
 
     art_passes = [
-        (settings.pass_flow_field_strokes, "Flow-Field Strokes", "src.vision.flow_field_strokes", "extract_flow_field_strokes_layer"),
         (settings.pass_wave_scanlines,     "Wave Scanlines",     "src.vision.wave_scanlines",     "extract_wave_scanlines_layer"),
+        (settings.pass_flow_field_strokes, "Flow-Field Strokes", "src.vision.flow_field_strokes", "extract_flow_field_strokes_layer"),
         (settings.pass_spiral_halftone,    "Spiral Halftone",    "src.vision.spiral_halftone",    "extract_spiral_halftone_layer"),
         (settings.pass_topo_contours,      "Topo Contours",      "src.vision.topo_contours",      "extract_topo_contours_layer"),
     ]
+    art_luma: Optional[np.ndarray] = None
+    if any(enabled for enabled, _, _, _ in art_passes):
+        from src.vision.luminance import preprocess_art_luminance
+        art_luma, _ = preprocess_art_luminance(rgb, settings, fg_mask=fg_mask)
     for enabled, label, mod_name, fn_name in art_passes:
         if not enabled: continue
         pct = int(10 + done * step_span)
         _emit(progress_cb, pct, f"Tracing: {label} ({pct}%)")
         mod = __import__(mod_name, fromlist=[fn_name])
-        lyr = getattr(mod, fn_name)(rgb, settings)
+        lyr = getattr(mod, fn_name)(rgb_tonal, settings, luma_map=art_luma, fg_mask=fg_mask)
         if lyr.outlines:
-            ink_layers.append(lyr)
+            art_layers.append(lyr)
         done += 1
 
     black_mask: Optional[np.ndarray] = None
@@ -196,7 +208,7 @@ def trace_raster_image(
         from src.vision.luminance import extract_deep_blacks_layer_and_mask
         pct = int(10 + done * step_span)
         _emit(progress_cb, pct, f"Tracing: Deep Blacks ({pct}%)")
-        black_lyr, black_mask = extract_deep_blacks_layer_and_mask(rgb, settings)
+        black_lyr, black_mask = extract_deep_blacks_layer_and_mask(rgb_tonal, settings)
         done += 1
 
     if settings.pass_photo_engraving:
@@ -204,15 +216,15 @@ def trace_raster_image(
         pct = int(10 + done * step_span)
         _emit(progress_cb, pct, f"Tracing: Photo Engraving ({pct}%)")
         engrave_exclude = _build_engrave_exclude_mask(black_mask, ink_mask, settings.ink_protect_margin_px)
-        color_layers.extend(extract_photo_engraving_layers(rgb, settings, exclude_mask=engrave_exclude))
+        color_layers.extend(extract_photo_engraving_layers(rgb_tonal, settings, exclude_mask=engrave_exclude))
         done += 1
 
     if settings.pass_color_regions or settings.pass_cbn_labels:
         pct = int(10 + done * step_span)
         _emit(progress_cb, pct, f"Tracing: Colour Regions ({pct}%)")
-        keep_outlines = not bool(ink_layers)
+        keep_outlines = not bool(ink_layers or art_layers)
         extracted     = extract_cel_color_layers(
-            rgb, settings, keep_outlines=keep_outlines, ink_mask=ink_mask, exclude_mask=black_mask
+            rgb_tonal, settings, keep_outlines=keep_outlines, ink_mask=ink_mask, exclude_mask=black_mask
         )
         if settings.pass_color_regions:
             color_layers.extend(extracted)
@@ -224,7 +236,7 @@ def trace_raster_image(
             done += 1
 
     if black_lyr is not None:
-        color_layers.append(black_lyr)
+        solid_black_layers.append(black_lyr)
 
     _emit(progress_cb, 100, "Done (100%)")
-    return color_layers + label_layers + ink_layers
+    return color_layers + label_layers + art_layers + ink_layers + solid_black_layers

@@ -41,6 +41,26 @@ def _emit_skirt(
     lines.extend(dialect.pen_up(settings))
 
 
+def _group_layers_by_pen(
+    enabled_layers: List[ColourLayer], settings: PlotterSettings
+) -> List[List[ColourLayer]]:
+    """Group enabled layers into distinct pen passes (1 group in Auto B&W or single-colour mode)."""
+    if not enabled_layers:
+        return []
+    if settings.auto_bw_mode:
+        return [list(enabled_layers)]
+
+    groups: List[List[ColourLayer]] = []
+    color_index: dict[str, int] = {}
+    for layer in enabled_layers:
+        norm_hex = (layer.hex_color or "#111111").strip().upper()
+        if norm_hex not in color_index:
+            color_index[norm_hex] = len(groups)
+            groups.append([])
+        groups[color_index[norm_hex]].append(layer)
+    return groups
+
+
 def generate_gcode(
     job: PlotJob, settings: PlotterSettings, include_skirt: bool = True
 ) -> List[str]:
@@ -58,12 +78,18 @@ def generate_gcode(
     if include_skirt and settings.enable_skirt:
         _emit_skirt(lines, settings, dialect)
 
-    for idx, layer in enumerate(enabled_layers):
-        if idx > 0:
-            lines.extend(dialect.pen_swap(layer.hex_color, layer.name, settings))
-        lines.append(f"; --- Layer {idx + 1}: {layer.name} ({layer.hex_color}) ---")
-        for poly in layer.all_polylines():
-            _emit_polyline(lines, poly, settings, dialect)
+    pen_groups = _group_layers_by_pen(enabled_layers, settings)
+    for group_idx, group in enumerate(pen_groups):
+        if group_idx > 0:
+            rep = group[0]
+            lines.extend(dialect.pen_swap(rep.hex_color, rep.name, settings))
+        for layer in group:
+            lines.append(f"; LAYER: {layer.name} ({layer.hex_color})")
+            for poly in layer.all_polylines():
+                _emit_polyline(lines, poly, settings, dialect)
+
+    if len(pen_groups) <= 1:
+        assert not any(ln.startswith(MARKER_PEN_SWAP) for ln in lines)
 
     lines.extend(dialect.footer(settings))
     return lines

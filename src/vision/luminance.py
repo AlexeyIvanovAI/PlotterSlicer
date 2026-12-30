@@ -24,6 +24,95 @@ def measure_mask_luminance(raw_gray: np.ndarray, mask: np.ndarray) -> float:
     return max(0.0, min(1.0, float(sel.mean()) / 255.0))
 
 
+def normalize_foreground_luminance(
+    rgb: np.ndarray,
+    fg_mask: Optional[np.ndarray] = None,
+    white_cutoff: int = 238,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Run CLAHE + 2%-98% stretch strictly over foreground pixels, setting background to 1.0."""
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY) if rgb.ndim == 3 else rgb.copy()
+    if fg_mask is None:
+        fg_mask = (gray < int(white_cutoff)).astype(np.uint8) * 255
+
+    fg_bool = fg_mask > 0
+    fg_vals = gray[fg_bool]
+    if fg_vals.size < 16:
+        norm = np.clip(gray.astype(np.float32) / 255.0, 0.0, 1.0)
+        norm[~fg_bool] = 1.0
+        return norm, fg_mask
+
+    # Fill background with foreground median before CLAHE so white borders do not crush tiles.
+    filled = gray.copy()
+    filled[~fg_bool] = int(np.median(fg_vals))
+    clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
+    local = clahe.apply(filled)
+    blended = 0.55 * local.astype(np.float32) + 0.45 * gray.astype(np.float32)
+
+    lo, hi = np.percentile(blended[fg_bool], [2.0, 98.0])
+    span = max(8.0, float(hi - lo))
+    norm = np.clip((blended - float(lo)) / span, 0.0, 1.0).astype(np.float32)
+    norm[~fg_bool] = 1.0
+    return norm, fg_mask
+
+
+def apply_foreground_luminance_to_rgb(
+    rgb: np.ndarray, fg_luma: np.ndarray, fg_mask: np.ndarray
+) -> np.ndarray:
+    """Apply normalized foreground luminance onto RGB while keeping background pure white."""
+    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
+    l_chan = np.clip(np.round(fg_luma * 255.0), 0, 255).astype(np.uint8)
+    lab[:, :, 0] = np.where(fg_mask > 0, l_chan, 255)
+    out = cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
+    out[fg_mask == 0] = (255, 255, 255)
+    return out
+
+
+def preprocess_art_luminance(
+    rgb: np.ndarray,
+    settings: PlotterSettings,
+    fg_mask: Optional[np.ndarray] = None,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Build (processed_luma, raw_luma) with RGB weights, CLAHE, unsharp mask, and shadow lift."""
+    rw = max(0.0, float(settings.art_r_weight))
+    gw = max(0.0, float(settings.art_g_weight))
+    bw = max(0.0, float(settings.art_b_weight))
+    raw_f = np.clip(
+        rgb[:, :, 0].astype(np.float32) * rw
+        + rgb[:, :, 1].astype(np.float32) * gw
+        + rgb[:, :, 2].astype(np.float32) * bw,
+        0.0,
+        255.0,
+    )
+    raw_luma = (raw_f / 255.0).astype(np.float32)
+    raw_u8 = np.clip(np.round(raw_f), 0, 255).astype(np.uint8)
+
+    if fg_mask is not None:
+        luma, _ = normalize_foreground_luminance(raw_u8, fg_mask, settings.raster_white_threshold)
+    elif settings.art_clahe_enabled:
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        local = clahe.apply(raw_u8).astype(np.float32)
+        luma = np.clip((0.55 * local + 0.45 * raw_f) / 255.0, 0.0, 1.0).astype(np.float32)
+    else:
+        luma = raw_luma.copy()
+
+    unsharp = max(0.0, min(1.5, float(settings.art_unsharp_amount)))
+    if unsharp > 0.0:
+        blur = cv2.GaussianBlur(luma, (0, 0), 1.8)
+        luma = np.clip(luma + unsharp * (luma - blur), 0.0, 1.0).astype(np.float32)
+
+    lift = max(0.0, min(0.5, float(settings.art_shadow_lift)))
+    if lift > 0.0:
+        # Lift dark midtones away from 100% saturation while keeping true blacks (<0.05) deep.
+        lifted = np.power(np.clip(luma, 1e-4, 1.0), 1.0 - 0.65 * lift)
+        luma = np.where(luma > 0.05, lifted, luma).astype(np.float32)
+
+    white_norm = max(0.05, float(settings.raster_white_threshold) / 255.0)
+    luma[raw_luma >= white_norm] = 1.0
+    if fg_mask is not None:
+        luma[fg_mask == 0] = 1.0
+    return luma, raw_luma
+
+
 def suppress_bright_lines(
     edge_mask: np.ndarray,
     rgb_or_gray: np.ndarray,

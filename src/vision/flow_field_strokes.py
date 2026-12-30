@@ -1,8 +1,8 @@
 # @author Alexey Ivanov
-"""Van Gogh style Flow-Field Strokes pass using structure tensor ETF and greedy ink subtraction."""
+"""Multi-pass Edge Tangent Flow (ETF) streamline engraving with tonal dropout and shadow cross-hatch."""
 
 import math
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -10,35 +10,66 @@ import numpy as np
 from src.core.settings import ColourLayer, PlotterSettings, Point2D, Polyline
 
 
-def _compute_tangent_field(
-    gray_f: np.ndarray, smoothness: float, fallback_deg: float = 45.0
+def _compute_etf_field(
+    luma_f: np.ndarray, smoothness: float, n_iters: int = 3, fallback_deg: float = 45.0
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Return unit edge-tangent (tx, ty) arrays rotated 90 deg from smoothed Sobel gradients."""
-    gx  = cv2.Sobel(gray_f, cv2.CV_32F, 1, 0, ksize=3)
-    gy  = cv2.Sobel(gray_f, cv2.CV_32F, 0, 1, ksize=3)
-    sig = max(0.5, float(smoothness))
+    """Compute smooth sign-invariant Edge Tangent Flow (tx, ty) via iterative angle-doubled filtering."""
+    gx  = cv2.Scharr(luma_f, cv2.CV_32F, 1, 0)
+    gy  = cv2.Scharr(luma_f, cv2.CV_32F, 0, 1)
+    mag = cv2.magnitude(gx, gy)
+    w_mag = mag / (float(mag.max()) + 1e-6)
 
-    jxx = cv2.GaussianBlur(gx * gx, (0, 0), sig)
-    jxy = cv2.GaussianBlur(gx * gy, (0, 0), sig)
-    jyy = cv2.GaussianBlur(gy * gy, (0, 0), sig)
+    # Rotate gradient 90 deg to get initial tangent vector.
+    norm = np.maximum(mag, 1e-6)
+    tx = (-gy / norm).astype(np.float32)
+    ty = (gx / norm).astype(np.float32)
 
-    theta_g = 0.5 * np.arctan2(2.0 * jxy, jxx - jyy)
-    theta_t = theta_g + 0.5 * math.pi
-    tx = np.cos(theta_t).astype(np.float32)
-    ty = np.sin(theta_t).astype(np.float32)
+    sig = max(1.0, float(smoothness))
+    for _ in range(max(1, n_iters)):
+        c2 = (tx * tx - ty * ty) * (0.15 + w_mag)
+        s2 = (2.0 * tx * ty) * (0.15 + w_mag)
+        c2_s = cv2.GaussianBlur(c2, (0, 0), sig)
+        s2_s = cv2.GaussianBlur(s2, (0, 0), sig)
+        theta = 0.5 * np.arctan2(s2_s, c2_s)
+        tx = np.cos(theta).astype(np.float32)
+        ty = np.sin(theta).astype(np.float32)
 
-    # Flat-black / zero-gradient fallback with gentle spatial drift so solid areas still fill.
-    trace = jxx + jyy
-    flat  = trace < 1e-4
+    # Gentle diagonal drift where gradient energy is near zero.
+    flat = cv2.GaussianBlur(w_mag, (0, 0), sig) < 0.015
     if np.any(flat):
-        h, w    = gray_f.shape
-        yy, xx  = np.mgrid[0:h, 0:w].astype(np.float32)
-        base_r  = math.radians(fallback_deg)
-        drift   = base_r + 0.22 * np.sin(xx * 0.04 + yy * 0.03)
+        h, w   = luma_f.shape
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        drift  = math.radians(fallback_deg) + 0.18 * np.sin(xx * 0.03 + yy * 0.025)
         tx[flat] = np.cos(drift[flat])
         ty[flat] = np.sin(drift[flat])
 
     return tx, ty
+
+
+class _OccupancyGrid:
+    """Spatial hash grid for Jobard-Lefer evenly-spaced streamline collision checks."""
+
+    def __init__(self, cell_size: float):
+        self.cell = max(2.0, float(cell_size))
+        self.buckets: Dict[Tuple[int, int], List[Point2D]] = {}
+
+    def _cell_of(self, x: float, y: float) -> Tuple[int, int]:
+        return int(x // self.cell), int(y // self.cell)
+
+    def is_too_close(self, x: float, y: float, min_dist: float) -> bool:
+        cx, cy = self._cell_of(x, y)
+        r2 = min_dist * min_dist
+        offsets = ((-1, -1), (0, -1), (1, -1), (-1, 0), (0, 0), (1, 0), (-1, 1), (0, 1), (1, 1))
+        for dx, dy in offsets:
+            for px, py in self.buckets.get((cx + dx, cy + dy), ()):
+                if (px - x) * (px - x) + (py - y) * (py - y) < r2:
+                    return True
+        return False
+
+    def add_points(self, pts: List[Point2D]) -> None:
+        for px, py in pts:
+            key = self._cell_of(px, py)
+            self.buckets.setdefault(key, []).append((px, py))
 
 
 def _sample_vec(
@@ -54,26 +85,28 @@ def _sample_vec(
     return vx, vy
 
 
-def _march_half_stroke(
+def _march_etf_half(
     x0: float,
     y0: float,
     dir_sign: float,
     tx: np.ndarray,
     ty: np.ndarray,
-    canvas: np.ndarray,
-    n_steps: int,
-    step_px: float,
-    stop_thr: float,
+    dark_map: np.ndarray,
+    grid: _OccupancyGrid,
+    max_steps: int,
+    d_sep_min: float,
+    d_sep_max: float,
+    min_dark: float,
 ) -> List[Point2D]:
-    """Trace one half of a curved stroke from (x0, y0) using RK2 midpoint integration."""
-    h, w  = canvas.shape
+    """Trace one half of a smooth ETF streamline using RK2 until dark dropout or collision."""
+    h, w   = dark_map.shape
     pts: List[Point2D] = []
-    x, y  = x0, y0
+    x, y   = x0, y0
     rx, ry = _sample_vec(tx, ty, x, y, 1.0, 0.0)
     rx, ry = rx * dir_sign, ry * dir_sign
-    dry_hits = 0
+    step_px = 1.8
 
-    for _ in range(n_steps):
+    for _ in range(max_steps):
         vx1, vy1 = _sample_vec(tx, ty, x, y, rx, ry)
         mx, my   = x + 0.5 * step_px * vx1, y + 0.5 * step_px * vy1
         if mx < 0.0 or mx >= w or my < 0.0 or my >= h:
@@ -82,40 +115,61 @@ def _march_half_stroke(
         nx, ny   = x + step_px * vx2, y + step_px * vy2
         if nx < 0.0 or nx >= w or ny < 0.0 or ny >= h:
             break
+
+        local_d = float(dark_map[int(ny), int(nx)])
+        if local_d < min_dark:
+            break
+        local_sep = d_sep_min + (d_sep_max - d_sep_min) * (1.0 - local_d)
+        if grid.is_too_close(nx, ny, local_sep * 0.68):
+            break
+
         pts.append((nx, ny))
         rx, ry = vx2, vy2
         x, y   = nx, ny
-        if float(canvas[int(y), int(x)]) < stop_thr:
-            dry_hits += 1
-            if dry_hits >= 2:
-                break
-        else:
-            dry_hits = 0
     return pts
 
 
-def _trace_bidirectional_stroke(
-    x0: float,
-    y0: float,
+def _trace_etf_pass(
     tx: np.ndarray,
     ty: np.ndarray,
-    canvas: np.ndarray,
-    length_px: int,
-    stop_thr: float,
-) -> List[Point2D]:
-    step_px = 2.0
-    half_n  = max(1, int(round((float(length_px) * 0.5) / step_px)))
-    fwd     = _march_half_stroke(x0, y0, 1.0, tx, ty, canvas, half_n, step_px, stop_thr)
-    bwd     = _march_half_stroke(x0, y0, -1.0, tx, ty, canvas, half_n, step_px, stop_thr)
-    bwd.reverse()
-    return bwd + [(x0, y0)] + fwd
+    dark_map: np.ndarray,
+    d_sep_min: float,
+    d_sep_max: float,
+    min_dark: float,
+    max_half_steps: int,
+) -> List[Polyline]:
+    """Trace evenly-spaced ETF streamlines over dark_map above min_dark."""
+    h, w = dark_map.shape
+    seed_step = max(3, int(round(d_sep_min)))
+    seeds: List[Tuple[int, int, float]] = []
+    for y in range(seed_step // 2, h, seed_step):
+        for x in range(seed_step // 2, w, seed_step):
+            val = float(dark_map[y, x])
+            if val >= min_dark:
+                seeds.append((x, y, val))
+    seeds.sort(key=lambda item: item[2], reverse=True)
 
-
-def _subtract_stroke(canvas: np.ndarray, pts: List[Point2D], erase_amt: float, pen_radius: int) -> None:
-    arr  = np.array([[int(round(px)), int(round(py))] for px, py in pts], dtype=np.int32).reshape((-1, 1, 2))
-    mask = np.zeros(canvas.shape, dtype=np.uint8)
-    cv2.polylines(mask, [arr], isClosed=False, color=255, thickness=max(1, pen_radius * 2))
-    canvas[mask > 0] = np.maximum(0.0, canvas[mask > 0] - erase_amt)
+    grid = _OccupancyGrid(d_sep_max)
+    strokes: List[Polyline] = []
+    for sx, sy, val in seeds:
+        local_sep = d_sep_min + (d_sep_max - d_sep_min) * (1.0 - val)
+        if grid.is_too_close(float(sx), float(sy), local_sep * 0.72):
+            continue
+        fwd = _march_etf_half(
+            float(sx), float(sy), 1.0, tx, ty, dark_map, grid,
+            max_half_steps, d_sep_min, d_sep_max, min_dark,
+        )
+        bwd = _march_etf_half(
+            float(sx), float(sy), -1.0, tx, ty, dark_map, grid,
+            max_half_steps, d_sep_min, d_sep_max, min_dark,
+        )
+        bwd.reverse()
+        pts = bwd + [(float(sx), float(sy))] + fwd
+        if len(pts) < 3:
+            continue
+        grid.add_points(pts)
+        strokes.append(Polyline(points=pts, is_hatch=False, is_closed=False))
+    return strokes
 
 
 def _sort_strokes_nn(strokes: List[Polyline]) -> List[Polyline]:
@@ -152,82 +206,69 @@ def _sort_strokes_nn(strokes: List[Polyline]) -> List[Polyline]:
     return ordered
 
 
-def _collect_seed_candidates(canvas: np.ndarray, threshold: float, cell: int) -> List[Tuple[int, int, float]]:
-    """Sample the darkest pixel in each cell x cell block above threshold, sorted darkest-first."""
-    h, w = canvas.shape
-    seeds: List[Tuple[int, int, float]] = []
-    for y0 in range(0, h, cell):
-        y1 = min(h, y0 + cell)
-        for x0 in range(0, w, cell):
-            x1  = min(w, x0 + cell)
-            sub = canvas[y0:y1, x0:x1]
-            idx = int(np.argmax(sub))
-            val = float(sub.flat[idx])
-            if val >= threshold:
-                sy = y0 + idx // (x1 - x0)
-                sx = x0 + idx % (x1 - x0)
-                seeds.append((sx, sy, val))
-    seeds.sort(key=lambda item: item[2], reverse=True)
-    return seeds
-
-
 class FlowFieldStrokeGenerator:
-    """Generates painterly curved strokes along smoothed image edge tangents."""
+    """Generates evenly-spaced ETF engraving streamlines with tonal dropout and shadow cross-hatch."""
 
     def __init__(
         self,
-        stroke_length_px: int = 18,
-        smoothness: float = 4.0,
-        density_threshold: float = 0.25,
-        white_cutoff: int = 235,
+        stroke_length_px: int = 24,
+        smoothness: float = 3.5,
+        density_threshold: float = 0.18,
+        white_cutoff: int = 238,
+        tonal_gamma: float = 1.15,
     ):
         self.stroke_length_px  = max(4, min(80, int(stroke_length_px)))
         self.smoothness        = max(0.5, min(15.0, float(smoothness)))
         self.density_threshold = max(0.05, min(0.85, float(density_threshold)))
         self.white_cutoff      = max(150, min(255, int(white_cutoff)))
+        self.tonal_gamma       = max(0.4, min(3.0, float(tonal_gamma)))
 
-    def generate(self, rgb: np.ndarray) -> List[Polyline]:
-        gray      = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-        gray_f    = gray.astype(np.float32) / 255.0
-        tx, ty    = _compute_tangent_field(gray_f, self.smoothness)
-        canvas    = (1.0 - gray_f).astype(np.float32)
-        canvas[gray >= self.white_cutoff] = 0.0
+    def generate(
+        self,
+        rgb: np.ndarray,
+        luma_map: Optional[np.ndarray] = None,
+        fg_mask: Optional[np.ndarray] = None,
+    ) -> List[Polyline]:
+        if luma_map is None:
+            gray   = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+            luma_f = gray.astype(np.float32) / 255.0
+        else:
+            luma_f = luma_map.astype(np.float32)
 
-        h, w       = gray.shape
-        max_strokes = max(600, min(6500, int((w * h) / 140)))
-        erase_amt  = max(0.28, 0.55 - 0.25 * (1.0 - self.density_threshold))
-        pen_radius = 2 if max(h, w) >= 500 else 1
-        raw_strokes: List[Polyline] = []
+        white_norm = max(0.05, float(self.white_cutoff) / 255.0)
+        dark_map   = np.power(np.clip((white_norm - luma_f) / white_norm, 0.0, 1.0), self.tonal_gamma)
+        if fg_mask is not None:
+            dark_map[fg_mask == 0] = 0.0
 
-        for cell in (6, 4, 3):
-            if len(raw_strokes) >= max_strokes:
-                break
-            seeds = _collect_seed_candidates(canvas, self.density_threshold, cell)
-            for sx, sy, _ in seeds:
-                if len(raw_strokes) >= max_strokes:
-                    break
-                if float(canvas[sy, sx]) < self.density_threshold:
-                    continue
-                pts = _trace_bidirectional_stroke(
-                    float(sx), float(sy), tx, ty, canvas, self.stroke_length_px, self.density_threshold * 0.45
-                )
-                if len(pts) < 2:
-                    continue
-                _subtract_stroke(canvas, pts, erase_amt, pen_radius)
-                raw_strokes.append(Polyline(points=pts, is_hatch=False, is_closed=False))
+        tx, ty         = _compute_etf_field(luma_f, self.smoothness, n_iters=3)
+        max_half_steps = max(10, self.stroke_length_px)
+        d_sep_min      = 3.8
+        d_sep_max      = 7.5
 
-        return _sort_strokes_nn(raw_strokes)
+        primary = _trace_etf_pass(
+            tx, ty, dark_map, d_sep_min, d_sep_max, self.density_threshold, max_half_steps
+        )
+        # Second perpendicular ETF streamline pass inside deepest shadows (>= 0.75 darkness).
+        cross = _trace_etf_pass(
+            -ty, tx, dark_map, d_sep_min * 1.25, d_sep_min * 1.5, 0.75, max_half_steps
+        )
+        return _sort_strokes_nn(primary + cross)
 
 
-def extract_flow_field_strokes_layer(rgb: np.ndarray, settings: PlotterSettings) -> ColourLayer:
-    """Run Flow-Field Strokes pass and return a single black ColourLayer."""
+def extract_flow_field_strokes_layer(
+    rgb: np.ndarray,
+    settings: PlotterSettings,
+    luma_map: Optional[np.ndarray] = None,
+    fg_mask: Optional[np.ndarray] = None,
+) -> ColourLayer:
+    """Run Flow-Field ETF Streamlines pass and return a single black ColourLayer."""
     gen = FlowFieldStrokeGenerator(
         stroke_length_px=settings.flow_stroke_length_px,
         smoothness=settings.flow_smoothness,
         density_threshold=settings.flow_density_threshold,
         white_cutoff=settings.raster_white_threshold,
+        tonal_gamma=settings.tonal_gamma,
     )
-    outlines = gen.generate(rgb)
     return ColourLayer(
         name="Flow-Field Strokes (Black)",
         hex_color="#111111",
@@ -235,6 +276,6 @@ def extract_flow_field_strokes_layer(rgb: np.ndarray, settings: PlotterSettings)
         shading_enabled=False,
         draw_outlines=True,
         mean_luminance=0.12,
-        outlines=outlines,
+        outlines=gen.generate(rgb, luma_map=luma_map, fg_mask=fg_mask),
         regions=[],
     )

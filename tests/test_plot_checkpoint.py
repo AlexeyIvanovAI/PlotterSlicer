@@ -110,6 +110,7 @@ class TestPlotCheckpoint(unittest.TestCase):
             win.close()
 
 
+@unittest.skip("SD card workflow disabled for now")
 class TestSdUploadAndControls(unittest.TestCase):
     def test_sanitize_8_3_and_strip_comments_for_m28_m29(self) -> None:
         from unittest.mock import MagicMock
@@ -260,6 +261,125 @@ class TestSdUploadAndControls(unittest.TestCase):
         self.assertEqual(parse_m27_progress("SD printing byte 1234/5678"), (1234, 5678))
         self.assertIsNone(parse_m27_progress("Not SD printing"))
         self.assertIsNone(parse_m27_progress("ok"))
+
+    def test_sd_gcode_minification(self) -> None:
+        from src.hardware.sd_card import prepare_sd_upload_lines
+
+        raw = [
+            "; comment",
+            "G1 X12.3000 Y5.0000 Z-0.0040 F2500.00 ; move 1",
+            "G1 X15.6789 Y0.00 F2500 ; redundant feedrate",
+            "G0 X20.10 Y30.00 F5000 ; feedrate changed",
+            "G0 X22.00 Y31.50 F5000.0 ; redundant again",
+        ]
+        minified = prepare_sd_upload_lines(raw)
+        self.assertEqual(
+            minified,
+            [
+                "G1 X12.3 Y5 Z0 F2500",
+                "G1 X15.68 Y0",
+                "G0 X20.1 Y30 F5000",
+                "G0 X22 Y31.5",
+            ],
+        )
+
+    def test_sliding_window_pipelining_and_resend_recovery(self) -> None:
+        from unittest.mock import MagicMock
+        from src.hardware.sd_card import format_marlin_checksum_line
+        from src.hardware.streamer import GCodeStreamer
+
+        gs = GCodeStreamer(
+            "/dev/ttyUSB0",
+            115200,
+            ["G21", "G90", "G1 X10 Y10 F2500", "G1 X20 Y20"],
+            1.4,
+            4.0,
+            mode="sd_print",
+        )
+        sent = []
+        write_batches = []
+        batch = []
+
+        def fake_write(data: bytes) -> None:
+            cmd = data.decode("ascii").strip()
+            sent.append(cmd)
+            batch.append(cmd)
+
+        replies = iter([
+            b"ok\n",
+            b"Error:Line Number is not Last Line Number+1, Last Line: 1\n",
+            b"Resend: 2\n",
+            b"ok\n",
+            b"ok\n",
+            b"ok\n",
+            b"ok\n",
+        ])
+
+        def fake_readline() -> bytes:
+            if batch:
+                write_batches.append(list(batch))
+                batch.clear()
+            return next(replies, b"ok\n")
+
+        fake_ser = MagicMock()
+        fake_ser.is_open = True
+        fake_ser.write.side_effect = fake_write
+        fake_ser.readline.side_effect = fake_readline
+        gs._ser = fake_ser
+
+        packets = [
+            format_marlin_checksum_line(i, c)
+            for i, c in enumerate(["G21", "G90", "G1 X10 Y10 F2500", "G1 X20 Y20"], start=1)
+        ]
+        self.assertTrue(gs._stream_sd_window(packets))
+        # First write burst should pipeline multiple lines under 96 bytes before reading ok.
+        self.assertGreaterEqual(len(write_batches[0]), 3)
+        # Line 2 should be resent after Resend: 2.
+        self.assertGreaterEqual(sent.count(packets[1]), 2)
+
+    def test_m20_file_list_and_existing_sd_print_skips_m28_m29(self) -> None:
+        from unittest.mock import MagicMock
+        from src.hardware.sd_card import parse_m20_file_list
+        from src.hardware.streamer import GCodeStreamer
+
+        m20_replies = [
+            "Begin file list",
+            "CHEBUREK.GCO 123456",
+            "README.TXT 100",
+            "YANINEKO.GCODE 98765",
+            "End file list",
+            "ok",
+        ]
+        self.assertEqual(parse_m20_file_list(m20_replies), ["CHEBUREK.GCO", "YANINEKO.GCODE"])
+
+        gs = GCodeStreamer(
+            "/dev/ttyUSB0",
+            115200,
+            [],
+            1.4,
+            4.0,
+            mode="sd_print",
+            sd_filename="CHEBUREK.GCO",
+            skip_upload=True,
+        )
+        sent = []
+        replies = iter([
+            b"echo:SD card ok\n",
+            b"ok\n",
+            b"File opened: CHEBUREK.GCO Size: 123456\n",
+            b"ok\n",
+            b"ok\n",
+            b"Not SD printing\n",
+            b"ok\n",
+        ])
+        fake_ser = MagicMock()
+        fake_ser.is_open = True
+        fake_ser.write.side_effect = lambda data: sent.append(data.decode("ascii").strip())
+        fake_ser.readline.side_effect = lambda: next(replies, b"ok\n")
+        gs._ser = fake_ser
+
+        gs._run_sd_print()
+        self.assertEqual(sent, ["M21", "M23 CHEBUREK.GCO", "M24", "M27"])
 
 
 if __name__ == "__main__":

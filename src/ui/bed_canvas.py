@@ -485,12 +485,13 @@ class BedCanvas(QGraphicsView):
         qcolor: QColor,
         travel_lines: Optional[List[Tuple[QPointF, QPointF]]],
         prev_pt: Optional[QPointF],
+        pen_width_mm: float = 0.45,
     ) -> Optional[QPointF]:
         if layer.outlines:
-            pen     = QPen(qcolor, 0.50, Qt.SolidLine, Qt.FlatCap, Qt.BevelJoin)
+            pen     = QPen(qcolor, pen_width_mm, Qt.SolidLine, Qt.FlatCap, Qt.BevelJoin)
             prev_pt = self._paint_polys(painter, layer.outlines, bh, pen, travel_lines, prev_pt)
         if self._show_hatches and layer.hatches:
-            pen     = QPen(qcolor, 0.36, Qt.SolidLine, Qt.FlatCap, Qt.BevelJoin)
+            pen     = QPen(qcolor, max(0.20, pen_width_mm * 0.85), Qt.SolidLine, Qt.FlatCap, Qt.BevelJoin)
             prev_pt = self._paint_polys(painter, layer.hatches, bh, pen, travel_lines, prev_pt)
         return prev_pt
 
@@ -504,13 +505,14 @@ class BedCanvas(QGraphicsView):
                 if not qcolor.isValid(): qcolor = QColor("#111111")
                 self._paint_prepare_regions(painter, layer, bh, qcolor, settings.auto_bw_mode)
 
+        pen_w = max(0.20, float(settings.pen_tip_mm))
         travel_lines: Optional[List[Tuple[QPointF, QPointF]]] = [] if self._show_travel else None
         prev_pt: Optional[QPointF] = None
         for layer in job.layers:
             if not layer.enabled: continue
             qcolor = QColor(layer.hex_color)
             if not qcolor.isValid(): qcolor = QColor("#111111")
-            prev_pt = self._paint_layer_polylines(painter, layer, bh, qcolor, travel_lines, prev_pt)
+            prev_pt = self._paint_layer_polylines(painter, layer, bh, qcolor, travel_lines, prev_pt, pen_w)
 
         if travel_lines:
             painter.setPen(QPen(QColor(80, 175, 220, 120), 0.35, Qt.DashLine))

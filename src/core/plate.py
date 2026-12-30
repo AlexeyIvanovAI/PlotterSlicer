@@ -128,8 +128,6 @@ def _apply_auto_bw(layers: List[ColourLayer], slice_mode: bool) -> None:
     for lyr in layers:
         if not lyr.enabled: continue
         lyr.hex_color = "#111111"
-        if slice_mode:
-            lyr.name = "Black & White (Single Pen)"
 
 
 def _build_single_object(
@@ -158,14 +156,10 @@ def _build_single_object(
     return bed_layers, compute_bounds(bed_layers), hits, []
 
 
-def _is_ink_layer(name: str) -> bool:
-    low = name.lower()
-    return "line art" in low or "ink" in low or "shadow" in low
-
-
 def _merge_plate_layers(
     layers: List[ColourLayer], settings: PlotterSettings, slice_mode: bool
 ) -> List[ColourLayer]:
+    # Preserve exact layer boundaries and visible Colour Layers order (never mix across layers).
     grouped: "OrderedDict[Tuple[str, str], ColourLayer]" = OrderedDict()
     for lyr in layers:
         if not lyr.enabled: continue
@@ -188,10 +182,7 @@ def _merge_plate_layers(
         dst.regions.extend(lyr.regions)
         dst.hatches.extend(lyr.hatches)
 
-    normal = [l for l in grouped.values() if not _is_ink_layer(l.name)]
-    inks   = [l for l in grouped.values() if _is_ink_layer(l.name)]
-    merged = normal + inks
-
+    merged = list(grouped.values())
     if slice_mode and settings.optimize_paths:
         for lyr in merged:
             lyr.outlines = optimize_polylines(lyr.outlines, start=settings.bed_center)

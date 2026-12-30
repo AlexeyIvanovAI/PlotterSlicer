@@ -45,7 +45,7 @@ def export_job_to_svg(
                 "id": group_id,
                 "stroke": layer.hex_color,
                 "fill": "none",
-                "stroke-width": "0.4",
+                "stroke-width": f"{max(0.20, float(settings.pen_tip_mm)):.2f}",
                 "stroke-linecap": "round",
                 "stroke-linejoin": "round",
             },
@@ -98,7 +98,7 @@ def export_job_to_png(
 
     img  = Image.new("RGB", (img_w, img_h), (255, 255, 255))
     draw = ImageDraw.Draw(img)
-    lw   = max(1, int(round(settings.pen_tip_mm * scale * 0.55)))
+    lw   = max(1, int(round(max(0.20, float(settings.pen_tip_mm)) * scale)))
 
     for layer in job.layers:
         if not layer.enabled: continue

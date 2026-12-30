@@ -131,6 +131,34 @@ class TestTracingPresets(unittest.TestCase):
         self.assertTrue(s.lock_image)
         self.assertTrue(s.lock_boundary)
 
+    def test_doublecats_preset_loads_and_slices(self) -> None:
+        import numpy as np
+        from src.core.plate import BedObject, build_plate_job, init_object_placement
+        from src.core.presets import get_builtin_presets
+        from src.vision.raster_tracer import trace_raster_image
+
+        presets = get_builtin_presets()
+        self.assertIn("doublecats", presets)
+        s = PlotterSettings()
+        pat, ang = apply_preset_dict(s, presets["doublecats"])
+        self.assertTrue(s.remove_background)
+        self.assertTrue(s.pass_photo_engraving)
+        self.assertEqual(pat, SHADING_SERPENTINE)
+        self.assertAlmostEqual(ang, 45.0)
+        self.assertAlmostEqual(s.dark_fill_spacing_mm, 1.10)
+
+        # Synthetic backlit dual-tone image (dark left subject + mid-tone right subject).
+        rgb = np.full((120, 160, 3), 240, dtype=np.uint8)
+        rgb[20:100, 15:70] = (15, 15, 15)
+        rgb[45:55, 30:40] = (140, 210, 90)
+        rgb[25:100, 90:145] = (180, 130, 90)
+        layers = trace_raster_image("", s, rgb_override=rgb)
+        obj = BedObject(1, "doublecats_test", "mem://cats", True, auto_bw=True, raw_layers=layers)
+        init_object_placement(obj, s)
+        job, _, _ = build_plate_job([obj], s, slice_mode=True)
+        self.assertGreater(len(job.layers), 0)
+        self.assertGreater(sum(len(l.all_polylines()) for l in job.layers if l.enabled), 0)
+
 
 class TestSliderSpinBoxSync(unittest.TestCase):
     def test_float_and_int_bidirectional_sync(self) -> None:
@@ -362,6 +390,121 @@ class TestPresetResetAndNewArtPasses(unittest.TestCase):
         dt_ms = (time.perf_counter() - t0) * 1000.0
         self.assertTrue(hit2)
         self.assertLess(dt_ms, 150.0)
+
+    def test_hd_art_profiles_are_independent_and_vary_tone(self) -> None:
+        import math
+        import numpy as np
+        from src.core.presets import apply_preset_dict, get_builtin_presets
+        from src.vision.spiral_halftone import SpiralHalftoneGenerator
+
+        presets = get_builtin_presets()
+        expected = {
+            "flow_field_hd":      "pass_flow_field_strokes",
+            "wave_scanlines_hd":  "pass_wave_scanlines",
+            "spiral_halftone_hd": "pass_spiral_halftone",
+            "topo_contours_hd":   "pass_topo_contours",
+        }
+        all_passes = (
+            "pass_neural_ink", "pass_opencv_ink", "pass_brightness_shadows",
+            "pass_color_regions", "pass_cbn_labels", "pass_photo_engraving",
+            "pass_flow_field_strokes", "pass_wave_scanlines",
+            "pass_spiral_halftone", "pass_topo_contours",
+        )
+        for name, target_flag in expected.items():
+            s = PlotterSettings()
+            apply_preset_dict(s, presets[name])
+            enabled = [f for f in all_passes if getattr(s, f)]
+            self.assertEqual(enabled, [target_flag])
+
+        # Verify Spiral Halftone produces larger radial ripple on dark vs bright regions.
+        gen = SpiralHalftoneGenerator(spacing_px=6.5, amplitude_px=2.8, white_cutoff=238, tonal_gamma=1.35)
+        rgb_dark  = np.full((120, 120, 3), 25, dtype=np.uint8)
+        rgb_light = np.full((120, 120, 3), 215, dtype=np.uint8)
+        pts_dark  = [pt for pl in gen.generate(rgb_dark) for pt in pl.points]
+        pts_light = [pt for pl in gen.generate(rgb_light) for pt in pl.points]
+        self.assertGreater(len(pts_dark), 20)
+        self.assertGreater(len(pts_light), 20)
+        # Measure radial jitter (consecutive radius differences) on dark vs bright.
+        r_dark  = [math.hypot(x - 60.0, y - 60.0) for x, y in pts_dark]
+        r_light = [math.hypot(x - 60.0, y - 60.0) for x, y in pts_light]
+        jitter_dark  = sum(abs(r_dark[i + 1] - r_dark[i]) for i in range(len(r_dark) - 1)) / len(r_dark)
+        jitter_light = sum(abs(r_light[i + 1] - r_light[i]) for i in range(len(r_light) - 1)) / len(r_light)
+        self.assertGreater(jitter_dark, jitter_light * 2.0)
+
+    def test_foreground_clahe_normalization_ignores_background(self) -> None:
+        import numpy as np
+        from src.vision.luminance import normalize_foreground_luminance
+
+        # Bright white background surrounding a low-contrast dark/mid subject.
+        rgb = np.full((100, 100, 3), 255, dtype=np.uint8)
+        fg_mask = np.zeros((100, 100), dtype=np.uint8)
+        fg_mask[20:80, 20:80] = 255
+        rgb[20:50, 20:80] = (30, 30, 30)
+        rgb[50:80, 20:80] = (90, 90, 90)
+
+        norm, out_mask = normalize_foreground_luminance(rgb, fg_mask=fg_mask)
+        self.assertTrue(np.all(norm[out_mask == 0] == 1.0))
+        fg_span = float(norm[out_mask > 0].max() - norm[out_mask > 0].min())
+        self.assertGreater(fg_span, 0.70)
+
+    def test_preprocess_art_luminance_controls(self) -> None:
+        import numpy as np
+        from src.vision.luminance import preprocess_art_luminance
+
+        rgb = np.full((80, 80, 3), 255, dtype=np.uint8)
+        rgb[10:70, 10:40] = (15, 15, 15)     # Neutral black subject
+        rgb[10:70, 40:70] = (20, 100, 20)    # Dark green foliage
+        rgb[35:38, 22:25] = (245, 245, 245)  # Tiny bright eye catchlight
+
+        s_def = PlotterSettings(art_clahe_enabled=False, art_shadow_lift=0.0, art_unsharp_amount=0.0)
+        luma_def, _ = preprocess_art_luminance(rgb, s_def)
+
+        s_g = PlotterSettings(
+            art_clahe_enabled=False, art_shadow_lift=0.20, art_unsharp_amount=0.45,
+            art_r_weight=0.20, art_g_weight=1.10, art_b_weight=0.10,
+        )
+        luma_g, _ = preprocess_art_luminance(rgb, s_g)
+
+        # Green foliage lifts significantly more than neutral black, and eye catchlight stays 1.0.
+        self.assertGreater(float(luma_g[40, 55]), float(luma_def[40, 55]) + 0.12)
+        self.assertGreater(float(luma_g[40, 55]), float(luma_g[40, 25]) + 0.25)
+        self.assertEqual(float(luma_g[36, 23]), 1.0)
+
+    def test_wave_scanlines_dynamic_range_and_phase(self) -> None:
+        import numpy as np
+        from src.vision.wave_scanlines import WaveScanlineGenerator
+
+        gen = WaveScanlineGenerator(spacing_px=8, amplitude_px=4.6, edge_lock=0.65, angle_deg=0.0, white_cutoff=238)
+        rgb_bright = np.full((80, 100, 3), 232, dtype=np.uint8)
+        rgb_dark   = np.full((80, 100, 3), 20, dtype=np.uint8)
+
+        pl_bright = gen.generate(rgb_bright)
+        pl_dark   = gen.generate(rgb_dark)
+        self.assertGreater(len(pl_bright), 0)
+        self.assertGreater(len(pl_dark), 0)
+
+        amp_bright = max(max(y for _, y in pl.points) - min(y for _, y in pl.points) for pl in pl_bright)
+        amp_dark   = max(max(y for _, y in pl.points) - min(y for _, y in pl.points) for pl in pl_dark)
+        self.assertLess(amp_bright, 0.1)
+        self.assertGreater(amp_dark, 5.0)
+
+    def test_flow_field_etf_dropout_and_cross_hatch(self) -> None:
+        import numpy as np
+        from src.vision.flow_field_strokes import FlowFieldStrokeGenerator
+
+        gen = FlowFieldStrokeGenerator(stroke_length_px=24, smoothness=3.5, density_threshold=0.18, white_cutoff=238)
+        rgb = np.full((120, 120, 3), 250, dtype=np.uint8)
+        rgb[20:100, 10:55] = (15, 15, 15)    # Deep shadow block
+        rgb[20:100, 65:110] = (140, 140, 140)  # Midtone block
+
+        strokes = gen.generate(rgb)
+        self.assertGreater(len(strokes), 10)
+        # No stroke points in pure white top margin (y < 15).
+        self.assertFalse(any(y < 15.0 for s in strokes for _, y in s.points))
+        # Deep shadow block (x < 55) should have denser streamlines than midtone (x > 65).
+        shadow_pts = sum(1 for s in strokes for x, _ in s.points if x < 55.0)
+        mid_pts    = sum(1 for s in strokes for x, _ in s.points if x > 65.0)
+        self.assertGreater(shadow_pts, mid_pts)
 
 
 if __name__ == "__main__":

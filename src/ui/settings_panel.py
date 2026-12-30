@@ -64,6 +64,7 @@ def _swatch_icon(hex_color: str) -> QIcon:
 def _wrap_scroll(widgets: List[QWidget]) -> QScrollArea:
     area = QScrollArea()
     area.setWidgetResizable(True)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
     container = QWidget()
     root      = QVBoxLayout(container)
     root.setSpacing(10)
@@ -78,6 +79,7 @@ class SettingsPanel(QWidget):
     """OrcaSlicer-style sidebar split into Global and Objects tabs."""
 
     settings_changed           = Signal()
+    sidebar_width_changed      = Signal(int)
     retrace_requested          = Signal()
     layers_changed             = Signal()
     cbn_palette_changed        = Signal()
@@ -121,8 +123,6 @@ class SettingsPanel(QWidget):
         self._debounce_timer.setSingleShot(True)
         self._debounce_timer.setInterval(150)
         self._debounce_timer.timeout.connect(self._on_changed)
-        self.setMinimumWidth(300)
-        self.setMaximumWidth(360)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -139,9 +139,26 @@ class SettingsPanel(QWidget):
             self._build_cbn_group(),
             self._build_layers_group(),
         ])
+        self._tab_areas: List[QScrollArea] = [global_tab, objects_tab]
         self.tabs.addTab(global_tab, "Global")
         self.tabs.addTab(objects_tab, "Objects")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         root.addWidget(self.tabs)
+        self._on_tab_changed(self.tabs.currentIndex())
+
+    def preferred_width_for_tab(self, idx: int) -> int:
+        """Compute a compact sidebar width that fits the active tab without horizontal scrolling."""
+        if not (0 <= idx < len(self._tab_areas)):
+            return 340
+        inner = self._tab_areas[idx].widget()
+        hint_w = inner.sizeHint().width() if inner is not None else 320
+        return max(310, min(460, hint_w + 30))
+
+    def _on_tab_changed(self, idx: int) -> None:
+        w = self.preferred_width_for_tab(idx)
+        self.setMinimumWidth(w)
+        self.setMaximumWidth(w)
+        self.sidebar_width_changed.emit(w)
 
     # ---- Global Tab Groups ----
 
@@ -417,6 +434,15 @@ class SettingsPanel(QWidget):
         self.spiral_amp      = LabeledSliderSpinBox(0.5, 8.0, self._settings.spiral_amplitude_px, decimals=1, step=0.5, suffix=" px")
         self.topo_levels     = LabeledSliderSpinBox(3, 20, self._settings.topo_levels, decimals=0, step=1)
         self.topo_smooth     = LabeledSliderSpinBox(0.5, 10.0, self._settings.topo_smoothness, decimals=1, step=0.5)
+        self.chk_art_clahe   = QCheckBox("Art CLAHE Contrast")
+        self.chk_art_clahe.setChecked(self._settings.art_clahe_enabled)
+        self.art_shadow_lift = LabeledSliderSpinBox(0.0, 0.50, self._settings.art_shadow_lift, decimals=2, step=0.02)
+        self.art_unsharp     = LabeledSliderSpinBox(0.0, 1.50, self._settings.art_unsharp_amount, decimals=2, step=0.05)
+        self.art_r_spin      = self._dspin(0.0, 1.50, 0.05, 3, self._settings.art_r_weight, emit=False)
+        self.art_g_spin      = self._dspin(0.0, 1.50, 0.05, 3, self._settings.art_g_weight, emit=False)
+        self.art_b_spin      = self._dspin(0.0, 1.50, 0.05, 3, self._settings.art_b_weight, emit=False)
+        for sp in (self.art_r_spin, self.art_g_spin, self.art_b_spin):
+            sp.setMaximumWidth(62)
         self.bright_suppress = LabeledSliderSpinBox(0.0, 1.0, self._settings.bright_line_suppression, decimals=2, step=0.05)
         self.line_sens       = LabeledSliderSpinBox(1, 15, self._settings.line_art_sensitivity, decimals=0, step=1)
         self.line_tex_clean  = LabeledSliderSpinBox(0, 10, self._settings.line_art_texture_cleanup, decimals=0, step=1)
@@ -449,6 +475,17 @@ class SettingsPanel(QWidget):
         form.addRow("Spiral Amp:", self.spiral_amp)
         form.addRow("Topo Levels:", self.topo_levels)
         form.addRow("Topo Smooth:", self.topo_smooth)
+        form.addRow(self.chk_art_clahe)
+        form.addRow("Shadow Lift:", self.art_shadow_lift)
+        form.addRow("Unsharp Edge:", self.art_unsharp)
+        rgb_row = QHBoxLayout()
+        rgb_row.addWidget(QLabel("R:"))
+        rgb_row.addWidget(self.art_r_spin)
+        rgb_row.addWidget(QLabel("G:"))
+        rgb_row.addWidget(self.art_g_spin)
+        rgb_row.addWidget(QLabel("B:"))
+        rgb_row.addWidget(self.art_b_spin)
+        form.addRow("RGB Weights:", rgb_row)
         form.addRow("Bright Suppress:", self.bright_suppress)
         form.addRow("Threshold / Sens:", self.line_sens)
         form.addRow("Texture Cleanup:", self.line_tex_clean)
@@ -562,6 +599,7 @@ class SettingsPanel(QWidget):
 
         self.layer_list = QListWidget()
         self.layer_list.setMaximumHeight(145)
+        self.layer_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.layer_list.itemChanged.connect(self._on_layer_item_changed)
         self.layer_list.itemDoubleClicked.connect(self._on_layer_item_double_clicked)
         self.layer_list.currentRowChanged.connect(self._on_layer_row_changed)
@@ -719,6 +757,12 @@ class SettingsPanel(QWidget):
         s.spiral_amplitude_px      = self.spiral_amp.value()
         s.topo_levels              = self.topo_levels.int_value()
         s.topo_smoothness          = self.topo_smooth.value()
+        s.art_clahe_enabled        = self.chk_art_clahe.isChecked()
+        s.art_shadow_lift          = self.art_shadow_lift.value()
+        s.art_unsharp_amount       = self.art_unsharp.value()
+        s.art_r_weight             = self.art_r_spin.value()
+        s.art_g_weight             = self.art_g_spin.value()
+        s.art_b_weight             = self.art_b_spin.value()
         s.potrace_turdsize         = self.potrace_turd.value()
         s.potrace_alphamax         = self.potrace_alpha.value()
         s.line_art_sensitivity     = self.line_sens.int_value()
@@ -1028,6 +1072,8 @@ class SettingsPanel(QWidget):
             self.black_cutoff, self.ink_protect, self.flow_length, self.flow_smooth,
             self.flow_density, self.wave_spacing, self.wave_amp, self.wave_edge_lock,
             self.spiral_spacing, self.spiral_amp, self.topo_levels, self.topo_smooth,
+            self.chk_art_clahe, self.art_shadow_lift, self.art_unsharp,
+            self.art_r_spin, self.art_g_spin, self.art_b_spin,
             self.bright_suppress, self.line_sens,
             self.line_tex_clean, self.potrace_turd, self.potrace_alpha,
             self.raster_colors, self.chroma_weight, self.white_cutoff,
@@ -1069,6 +1115,12 @@ class SettingsPanel(QWidget):
         self.spiral_amp.setValue(float(s.spiral_amplitude_px))
         self.topo_levels.setValue(int(s.topo_levels))
         self.topo_smooth.setValue(float(s.topo_smoothness))
+        self.chk_art_clahe.setChecked(bool(s.art_clahe_enabled))
+        self.art_shadow_lift.setValue(float(s.art_shadow_lift))
+        self.art_unsharp.setValue(float(s.art_unsharp_amount))
+        self.art_r_spin.setValue(float(s.art_r_weight))
+        self.art_g_spin.setValue(float(s.art_g_weight))
+        self.art_b_spin.setValue(float(s.art_b_weight))
         self.bright_suppress.setValue(float(s.bright_line_suppression))
         self.line_sens.setValue(int(s.line_art_sensitivity))
         self.line_tex_clean.setValue(int(s.line_art_texture_cleanup))

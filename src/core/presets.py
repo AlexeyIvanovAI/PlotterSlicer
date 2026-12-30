@@ -5,7 +5,50 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from src.core.settings import SHADING_SERPENTINE, ColourLayer, PlotterSettings
 
-BUILTIN_PRESET_NAMES = ("Photo Portrait", "Colour Anime", "Black & White Manga")
+BUILTIN_PRESET_NAMES = (
+    "Photo Portrait",
+    "Colour Anime",
+    "Black & White Manga",
+    "doublecats",
+    "flow_field_hd",
+    "wave_scanlines_hd",
+    "spiral_halftone_hd",
+    "topo_contours_hd",
+)
+
+
+def _single_art_preset(**overrides: Any) -> Dict[str, Any]:
+    """Return a clean single-pass artistic preset with all other trace passes disabled."""
+    base: Dict[str, Any] = {
+        "remove_background":       True,
+        "bg_subject_cutoff":       0.45,
+        "pass_neural_ink":         False,
+        "pass_opencv_ink":         False,
+        "pass_brightness_shadows": False,
+        "pass_color_regions":      False,
+        "pass_cbn_labels":         False,
+        "pass_photo_engraving":    False,
+        "pass_flow_field_strokes": False,
+        "pass_wave_scanlines":     False,
+        "pass_spiral_halftone":    False,
+        "pass_topo_contours":      False,
+        "photo_detail_lines":      False,
+        "force_solid_blacks":      False,
+        "auto_bw_mode":            True,
+        "raster_ignore_white":     True,
+        "raster_white_threshold":  238,
+        "art_shadow_lift":         0.18,
+        "art_clahe_enabled":       True,
+        "art_unsharp_amount":      0.45,
+        "art_r_weight":            0.299,
+        "art_g_weight":            0.587,
+        "art_b_weight":            0.114,
+        "hatch_angle_deg":         45.0,
+        "object_pattern":          "",
+        "object_angle_deg":        45.0,
+    }
+    base.update(overrides)
+    return base
 
 PRESET_SETTINGS_KEYS = (
     "remove_background",
@@ -39,6 +82,12 @@ PRESET_SETTINGS_KEYS = (
     "spiral_amplitude_px",
     "topo_levels",
     "topo_smoothness",
+    "art_shadow_lift",
+    "art_clahe_enabled",
+    "art_unsharp_amount",
+    "art_r_weight",
+    "art_g_weight",
+    "art_b_weight",
     "bright_line_suppression",
     "line_art_sensitivity",
     "line_art_texture_cleanup",
@@ -53,6 +102,7 @@ PRESET_SETTINGS_KEYS = (
     "shading_density_scale",
     "tonal_gamma",
     "dark_fill_spacing_mm",
+    "hatch_angle_deg",
 )
 
 
@@ -153,6 +203,73 @@ def get_builtin_presets() -> Dict[str, Dict[str, Any]]:
             "object_pattern":           "",
             "object_angle_deg":         45.0,
         },
+        "doublecats": {
+            "remove_background":        True,
+            "pass_neural_ink":          True,
+            "pass_opencv_ink":          True,
+            "pass_brightness_shadows":  False,
+            "pass_color_regions":       True,
+            "pass_cbn_labels":          False,
+            "pass_photo_engraving":     True,
+            "pass_flow_field_strokes":  False,
+            "pass_wave_scanlines":      False,
+            "pass_spiral_halftone":     False,
+            "pass_topo_contours":       False,
+            "photo_detail_lines":       True,
+            "auto_luminance_density":   True,
+            "force_solid_blacks":       True,
+            "raster_ignore_white":      True,
+            "auto_bw_mode":             True,
+            "plot_region_numbers":      False,
+            "bg_subject_cutoff":        0.45,
+            "photo_levels":             5,
+            "black_fill_cutoff":        45,
+            "ink_protect_margin_px":    2,
+            "bright_line_suppression":  0.60,
+            "line_art_sensitivity":     8,
+            "line_art_texture_cleanup": 3,
+            "potrace_turdsize":         15,
+            "potrace_alphamax":         1.00,
+            "raster_max_colors":        6,
+            "colour_chroma_weight":     1.6,
+            "raster_white_threshold":   235,
+            "raster_smoothing":         5,
+            "raster_min_area_px":       80.0,
+            "raster_simplify_eps":      1.50,
+            "shading_density_scale":    1.12,
+            "tonal_gamma":              1.40,
+            "dark_fill_spacing_mm":     1.10,
+            "object_pattern":           SHADING_SERPENTINE,
+            "object_angle_deg":         45.0,
+        },
+        "flow_field_hd": _single_art_preset(
+            pass_flow_field_strokes=True,
+            flow_stroke_length_px=24,
+            flow_smoothness=2.8,
+            flow_density_threshold=0.18,
+            tonal_gamma=1.15,
+        ),
+        "wave_scanlines_hd": _single_art_preset(
+            pass_wave_scanlines=True,
+            wave_spacing_px=5,
+            wave_amplitude_px=2.2,
+            wave_edge_lock=0.65,
+            hatch_angle_deg=0.0,
+            object_angle_deg=0.0,
+            tonal_gamma=1.20,
+        ),
+        "spiral_halftone_hd": _single_art_preset(
+            pass_spiral_halftone=True,
+            spiral_spacing_px=5.0,
+            spiral_amplitude_px=2.2,
+            tonal_gamma=1.25,
+        ),
+        "topo_contours_hd": _single_art_preset(
+            pass_topo_contours=True,
+            topo_levels=16,
+            topo_smoothness=1.8,
+            tonal_gamma=1.15,
+        ),
     }
 
 

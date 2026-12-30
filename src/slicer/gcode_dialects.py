@@ -92,15 +92,14 @@ class MarlinZAxisDialect(GCodeDialect):
         return f"G1 X{x:.3f} Y{y:.3f} F{feed}"
 
     def pen_swap(self, hex_color: str, layer_name: str, settings: PlotterSettings) -> List[str]:
-        out = [
+        safe_name = layer_name.encode("ascii", "ignore").decode("ascii").strip() or "Next Pen"
+        return [
             f"G1 Z{settings.z_travel_mm:.2f} F{settings.feed_z}",
             f"G1 X{settings.swap_park_x:.3f} Y{settings.swap_park_y:.3f} F{settings.feed_travel}",
             "M400 ; Wait for head to park before pen swap",
-            f"{MARKER_PEN_SWAP}|{hex_color}|{layer_name}",
+            f"M117 Swap to {safe_name[:20]}",
+            f"{MARKER_PEN_SWAP}|{hex_color}|{safe_name}",
         ]
-        if settings.gcode_pen_change_pause:
-            out.append("M0 ; Pause for pen change")
-        return out
 
     def footer(self, settings: PlotterSettings) -> List[str]:
         cx, cy = settings.bed_center
@@ -151,11 +150,10 @@ class GrblServoDialect(GCodeDialect):
         return f"G1 X{x:.3f} Y{y:.3f} F{feed}"
 
     def pen_swap(self, hex_color: str, layer_name: str, settings: PlotterSettings) -> List[str]:
+        safe_name = layer_name.encode("ascii", "ignore").decode("ascii").strip() or "Next Pen"
         out = self.pen_up(settings)
         out.append(f"G0 X{settings.swap_park_x:.3f} Y{settings.swap_park_y:.3f}")
-        out.append(f"{MARKER_PEN_SWAP}|{hex_color}|{layer_name}")
-        if settings.gcode_pen_change_pause:
-            out.append("M0 ; Pause for pen change")
+        out.append(f"{MARKER_PEN_SWAP}|{hex_color}|{safe_name}")
         return out
 
     def footer(self, settings: PlotterSettings) -> List[str]:
